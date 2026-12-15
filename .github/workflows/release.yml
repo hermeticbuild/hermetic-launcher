@@ -22,6 +22,9 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
       - run: bash tools/build-release-binaries.sh release
 
+      - run: python3 tools/release/verify.py release
+      - run: diff -qr release launcher/private/prebuilt/bin
+
       - name: Determine tag
         id: tag
         run: |
@@ -38,25 +41,12 @@ jobs:
 
           Bazel-built release binaries for Linux, macOS, and Windows.
 
-          ### Templates
-          - `runfiles-stub-x86_64-linux`
-          - `runfiles-stub-aarch64-linux`
-          - `runfiles-stub-s390x-linux` (IBM Z)
-          - `runfiles-stub-x86_64-macos`
-          - `runfiles-stub-aarch64-macos`
-          - `runfiles-stub-x86_64-windows.exe`
-          - `runfiles-stub-aarch64-windows.exe`
+          Each platform includes a minimal template, an expandable template
+          and a matching finalizer. Linux supports x86_64, aarch64, s390x
+          and armv7 hard-float. macOS and Windows support x86_64 and aarch64.
 
-          ### Finalizers
-          - `finalize-stub-x86_64-linux`
-          - `finalize-stub-aarch64-linux`
-          - `finalize-stub-s390x-linux` (IBM Z)
-          - `finalize-stub-x86_64-macos`
-          - `finalize-stub-aarch64-macos`
-          - `finalize-stub-x86_64-windows.exe`
-          - `finalize-stub-aarch64-windows.exe`
+          Verify the downloads with
 
-          Verify downloads with:
           ```bash
           sha256sum -c SHA256SUMS.txt
           ```
