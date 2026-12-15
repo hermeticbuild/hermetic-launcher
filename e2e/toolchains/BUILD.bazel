@@ -1,0 +1,232 @@
+load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
+load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "mixed")
+
+legacy(
+    name = "legacy",
+    tool = "config.txt",
+)
+
+finalizer_only(
+    name = "host",
+    standalone = "@hermetic_launcher//launcher/template:prebuilt_for_host",
+    tool = "config.txt",
+)
+
+# Build only. Use an executable from another repository without an extra dependency.
+launcher_binary(
+    name = "external_entrypoint",
+    entrypoint = "@hermetic_launcher//launcher/template:prebuilt_for_host",
+)
+
+adopted(
+    name = "adopted",
+    tool = "config.txt",
+)
+
+mixed(
+    name = "mixed",
+    config = "config.txt",
+)
+
+[
+    launcher_binary(
+        name = "echo_" + mode,
+        build_mode = mode,
+        command = "/bin/echo",
+        embedded_args = [
+            "hello",
+            "héllo",
+        ],
+    )
+    for mode in [
+        "auto",
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "rich_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = ["config.txt"],
+        embedded_args = [
+            "-c",
+            "import json,os,sys;print(json.dumps([sys.argv[1:],os.getenv('CONFIG'),os.getenv('TEXT'),os.getenv('FLAG'),os.getenv('RUNFILES_DIR')]))",
+            "--files=$(rlocationpath :config.txt),$(rlocationpath :config.txt)",
+            "é" * 129,
+        ] + ["entry"] * 32 + ["$(rlocationpath :config.txt)"],
+        embedded_env = {
+            "CONFIG": "$(rlocationpath :config.txt)",
+            "TEXT": "a=$(rlocationpath :config.txt)!",
+            "FLAG": "$SHELL",
+        },
+        templated_args = [3],
+        templated_env = ["TEXT"],
+        transformed_env = ["CONFIG"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+        "auto",
+    ]
+]
+
+[
+    launcher_binary(
+        name = name,
+        build_mode = "prebuilt",
+        command = "./tool",
+        embedded_args = args,
+    )
+    for name, args in {
+        "fits": ["é" * 128] * 9,
+        "long": ["é" * 128 + "x"],
+        "many": ["x"] * 10,
+    }.items()
+]
+
+[
+    launcher_binary(
+        name = "node_" + mode,
+        build_mode = mode,
+        command = "node",
+        embedded_args = [
+            "-e",
+            "console.log(process.env.NODE_OPTIONS, process.noDeprecation)",
+        ],
+        embedded_env = {"NODE_OPTIONS": "--no-deprecation"},
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+)
+
+[
+    launcher_binary(
+        name = "cwd_" + mode,
+        build_mode = mode,
+        command = "./relative",
+        embedded_args = ["relative"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "search_" + mode,
+        build_mode = mode,
+        command = "test-executable",
+        embedded_env = {"PATH": "./embedded"},
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "data_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = ["config.txt"],
+        embedded_args = [
+            "-c",
+            "import os; print(os.getenv('RUNFILES_DIR') or os.getenv('RUNFILES_MANIFEST_FILE'))",
+        ],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "no_export_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = ["config.txt"],
+        embedded_args = [
+            "-c",
+            "import os,sys; print(sys.argv[1],os.getenv('RUNFILES_DIR'),os.getenv('RUNFILES_MANIFEST_FILE'))",
+            "$(rlocationpath :config.txt)",
+        ],
+        export_runfiles_env = "never",
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+# A multi-byte executable name also tests byte offsets for the first argument.
+[
+    launcher_binary(
+        name = "direct_" + name,
+        build_mode = "source",
+        command = "./tést",
+        embedded_args = args,
+    )
+    for name, args in {
+        "zero": [],
+        "one": [""],
+        "many": [
+            "one",
+            "",
+            "three words",
+        ],
+    }.items()
+]
+
+# Quoting from expand_location must never reach argv, even in a raw argument.
+[
+    launcher_binary(
+        name = "spaces_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = ["owner's data.txt"],
+        embedded_args = [
+            "-c",
+            "import json,os,sys;print(json.dumps([sys.argv[1:],os.environ['WHOLE'],os.environ['PAIR']]))",
+            "$(rlocationpath :owner's data.txt)",
+            "'literal'=$(rlocationpath :owner's data.txt),$(rlocationpath :owner's data.txt)",
+            "'unchanged'",
+        ],
+        embedded_env = {
+            "PAIR": "file=$(rlocationpath :owner's data.txt)",
+            "WHOLE": "$(rlocationpath :owner's data.txt)",
+        },
+        templated_args = [4],
+        templated_env = ["PAIR"],
+        transformed_args = [-1],
+        transformed_env = ["WHOLE"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+        "auto",
+    ]
+]
+
+platform(
+    name = "wasi",
+    constraint_values = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:wasi",
+    ],
+)

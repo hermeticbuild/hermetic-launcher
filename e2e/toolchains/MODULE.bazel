@@ -1,0 +1,8 @@
+module(name = "launcher_toolchain_tests")
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "hermetic_launcher")
+local_path_override(
+    module_name = "hermetic_launcher",
+    path = "../..",
+)

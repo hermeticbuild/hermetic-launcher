@@ -1,0 +1,75 @@
+"""Exercise legacy toolchain declarations and declarations-only adoption."""
+
+load("@hermetic_launcher//launcher:lib.bzl", "launcher")
+
+def _impl(ctx):
+    args, transforms = launcher.args_from_entrypoint(ctx.file.tool)
+    args.extend(["-c", "print('old call')"])
+    output = ctx.actions.declare_file(ctx.label.name + ".exe")
+    launcher.compile_stub(
+        ctx = ctx,
+        embedded_args = args,
+        transformed_args = transforms,
+        output_file = output,
+        template_file = ctx.file.standalone,
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+_attrs = {
+    "tool": attr.label(allow_single_file = True),
+    "standalone": attr.label(allow_single_file = True),
+}
+legacy = rule(
+    implementation = _impl,
+    attrs = _attrs,
+    toolchains = [launcher.template_toolchain_type, launcher.finalizer_toolchain_type],
+)
+finalizer_only = rule(
+    implementation = _impl,
+    attrs = _attrs,
+    toolchains = [launcher.finalizer_toolchain_type],
+)
+_req = launcher.rule_requirements()
+adopted = rule(
+    implementation = _impl,
+    attrs = dict(_req.attrs, **_attrs),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+)
+
+def _mixed(ctx):
+    outputs = []
+    config = ctx.file.config
+    for mode in ["prebuilt", "source", "auto"]:
+        for style in ["builder", "functional"]:
+            out = ctx.actions.declare_file(ctx.label.name + "_" + style + "_" + mode + ".exe")
+            args = ["-c", "import os,sys;print(os.environ['CONFIG']);print(sys.argv[1:])"]
+            item = launcher.template("--pair=", config, ",", config)
+            opts = dict(
+                cfg = "target",
+                build_mode = mode,
+                output_file = out,
+                embedded_env = {"CONFIG": config},
+                transformed_env = ["CONFIG"],
+                templated_args = [4],
+            )
+            if style == "builder":
+                launcher.command("python").embedded_args(*args).runfiles(config).embedded_args(item).compile(ctx, **opts)
+            else:
+                launcher.compile_stub(
+                    ctx = ctx,
+                    command = "python",
+                    embedded_args = args + [launcher.to_rlocation_path(config), item],
+                    transformed_args = [3],
+                    **opts
+                )
+            outputs.append(out)
+    return [DefaultInfo(files = depset(outputs))]
+
+mixed = rule(
+    implementation = _mixed,
+    exec_groups = _req.exec_groups,
+    attrs = dict(_req.attrs, config = attr.label(allow_single_file = True)),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+)
