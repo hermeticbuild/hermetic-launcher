@@ -6,21 +6,9 @@ bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.27")
 
-non_module_dependencies = use_extension("//launcher/private:extensions.bzl", "non_module_dependencies")
-use_repo(non_module_dependencies, "finalize_stub_aarch64_linux", "finalize_stub_aarch64_macos", "finalize_stub_aarch64_windows", "finalize_stub_s390x_linux", "finalize_stub_x86_64_linux", "finalize_stub_x86_64_macos", "finalize_stub_x86_64_windows", "runfiles_stub_aarch64_linux", "runfiles_stub_aarch64_macos", "runfiles_stub_aarch64_windows", "runfiles_stub_s390x_linux", "runfiles_stub_x86_64_linux", "runfiles_stub_x86_64_macos", "runfiles_stub_x86_64_windows")
-
 register_toolchains("//launcher/private/prebuilt:all")
 
 # Only dev dependencies below this line
-
-# Toolchains backed by the stubs built from source in this repo. Registered as a
-# dev dependency so this only takes effect when hermetic_launcher is the root
-# module: downstream modules keep getting the prebuilt toolchains above and never
-# need the Rust build tooling. The in-repo e2e tests run against both (see //e2e).
-register_toolchains(
-    "//launcher/private/source_built:all",
-    dev_dependency = True,
-)
 
 bazel_dep(name = "bazel_lib", version = "3.7.2", dev_dependency = True)
 bazel_dep(name = "rules_shell", version = "0.8.0", dev_dependency = True)
