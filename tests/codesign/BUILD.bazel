@@ -1,0 +1,38 @@
+load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
+
+[
+    launcher_binary(
+        name = "small_" + mode,
+        build_mode = mode,
+        command = "/bin/echo",
+        embedded_args = ["embedded"],
+    )
+    for mode in [
+        "prebuilt",
+        "source",
+    ]
+]
+
+# Both use the large template. The second payload forces __LINKEDIT to move.
+[
+    launcher_binary(
+        name = case + "_" + mode,
+        build_mode = mode,
+        command = "/bin/sh",
+        embedded_args = [
+            "-c",
+            'printf "%s:%s:%s" "$PROBE" "$1" "$2"',
+            "probe",
+            "x" * size,
+        ],
+        embedded_env = {"PROBE": "embedded"},
+    )
+    for mode in [
+        "prebuilt",
+        "source",
+    ]
+    for case, size in [
+        ("large", 32),
+        ("expanded", 32768),
+    ]
+]

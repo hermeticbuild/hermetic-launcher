@@ -1,0 +1,39 @@
+name: macOS launcher signatures
+
+on:
+  push:
+    branches: ["malt3/macos-codesign"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare identical inputs for the downstream and root modules
+        run: |
+          sw_vers
+          uname -m
+          xcrun clang --version
+          echo "USE_BAZEL_VERSION=$(cat .bazelversion)" >> "$GITHUB_ENV"
+          mkdir -p e2e/toolchains/tests
+          cp -R tests/codesign e2e/toolchains/tests/
+      - name: Verify finalized minimal and large templates
+        working-directory: e2e/toolchains
+        run: python3 tests/codesign/check.py prebuilt
+      - name: Verify source builds with the native toolchain
+        if: ${{ !cancelled() }}
+        working-directory: e2e/toolchains
+        run: python3 tests/codesign/check.py source
+      - name: Verify source builds with the pinned LLVM toolchain
+        if: ${{ !cancelled() }}
+        run: python3 tests/codesign/check.py llvm
