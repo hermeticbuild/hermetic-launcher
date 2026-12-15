@@ -6,11 +6,12 @@ load("//launcher/private:toolchains.bzl", "PLATFORMS")
 
 _ResolvedStubsInfo = provider(
     doc = "The template and finalizer files toolchain resolution picked.",
-    fields = ["template", "finalizer"],
+    fields = ["template", "large", "finalizer"],
 )
 
 def _resolved_stubs_impl(ctx):
     return [_ResolvedStubsInfo(
+        large = ctx.toolchains["//launcher:template_toolchain_type"].templatetoolchaininfo.large_template_exe,
         template = ctx.toolchains["//launcher:template_toolchain_type"].templatetoolchaininfo.template_exe,
         finalizer = ctx.toolchains["//launcher:finalizer_toolchain_type"].finalizer_info.finalizer,
     )]
@@ -23,15 +24,13 @@ resolved_stubs = rule(
     ],
 )
 
-def _repo_name(file):
-    # A canonical repo name such as `+non_module_dependencies+runfiles_stub_aarch64_windows`.
-    return file.owner.repo_name.split("+")[-1]
-
 def _prebuilt_stubs_test(name, *, platform, suffix):
     def _impl(env, target):
         resolved = target[_ResolvedStubsInfo]
-        env.expect.that_str(_repo_name(resolved.template)).equals("runfiles_stub_" + suffix)
-        env.expect.that_str(_repo_name(resolved.finalizer)).equals("finalize_stub_" + suffix)
+        name = suffix.replace("_windows", "-windows.exe").replace("_linux", "-linux")
+        env.expect.that_str(resolved.template.basename).equals("runfiles-stub-" + name)
+        env.expect.that_str(resolved.large.basename).equals("runfiles-stub-large-" + name)
+        env.expect.that_str(resolved.finalizer.basename).equals("finalize-stub-" + name)
 
     analysis_test(
         name = name,

@@ -10,7 +10,7 @@ These tests don't exercise a "real" rule; they exercise the library functions in
 //launcher/private/rules:lib.bzl the way a rule implementation would.
 """
 
-load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+load("@rules_testing//lib:analysis_test.bzl", "analysis_test")
 load("//launcher/private/rules:lib.bzl", "launcher")
 
 _FAKE_ENTRYPOINT = "//tests/api:fake_entrypoint"
@@ -56,7 +56,7 @@ def _drop_output_flag(argv):
         if skip_next:
             skip_next = False
             continue
-        if arg == "-o":
+        if arg in ["-o", "--config"]:
             skip_next = True
             continue
         result.append(arg)
@@ -150,6 +150,11 @@ def _assert_compiled_actions_are_identical(env, target):
     manual_action = target_subject.action_generating("{package}/{name}_manual").actual
     chained_action = target_subject.action_generating("{package}/{name}_chained").actual
 
+    manual_config = target_subject.action_generating("{package}/{name}_manual.launcher.config").actual
+    chained_config = target_subject.action_generating("{package}/{name}_chained.launcher.config").actual
+    env.expect.that_str(manual_config.content).equals(chained_config.content)
+    env.expect.that_str(manual_action.mnemonic).equals("LauncherFinalize")
+
     (env.expect
         .that_str(chained_action.mnemonic)
         .equals(manual_action.mnemonic))
@@ -161,10 +166,10 @@ def _assert_compiled_actions_are_identical(env, target):
 
     (env.expect
         .that_collection(
-        [f.path for f in chained_action.inputs.to_list()],
+        [f.path for f in chained_action.inputs.to_list() if not f.path.endswith(".launcher.config")],
     )
         .contains_exactly(
-        [f.path for f in manual_action.inputs.to_list()],
+        [f.path for f in manual_action.inputs.to_list() if not f.path.endswith(".launcher.config")],
     )
         .in_order())
 
