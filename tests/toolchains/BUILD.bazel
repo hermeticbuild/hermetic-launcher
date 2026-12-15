@@ -18,6 +18,14 @@ platform(
     ],
 )
 
+platform(
+    name = "armv7_linux",
+    constraint_values = [
+        "@platforms//cpu:armv7",
+        "@platforms//os:linux",
+    ],
+)
+
 resolved_stubs(
     name = "resolved_stubs",
     tags = ["manual"],
@@ -26,6 +34,7 @@ resolved_stubs(
 prebuilt_toolchains_test_suite(
     name = "prebuilt_toolchains_test",
     platforms = {
+        "armv7_linux": ":armv7_linux",
         "aarch64_windows": ":aarch64_windows",
         "x86_64_windows": ":x86_64_windows",
     },
