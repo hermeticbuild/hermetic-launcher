@@ -1,12 +1,5 @@
-# Rust build artifacts
-runfiles-stub/target/
-finalize-stub/target/
-integration-tests/target/
-tools/create-release-archive/target/
-
-# Cargo credentials (but keep config.toml)
-.cargo/credentials
-.cargo/credentials.toml
+__pycache__/
+*.pyc
 
 # IDE and editor files
 .vscode/

@@ -8,5 +8,4 @@ platform(
         "container-image": "docker://ubuntu:22.04",
         "OSFamily": "Linux",
     },
-    parents = ["@rules_rs//rs/platforms:x86_64-unknown-linux-gnu"],
 )
