@@ -9,6 +9,15 @@ bzl_library(
 
 bzl_library(
     name = "lib_bzl",
-    srcs = ["lib.bzl"],
+    srcs = [
+        "invocation.bzl",
+        "lib.bzl",
+        "source.bzl",
+    ],
     visibility = ["//launcher:__pkg__"],
+    deps = [
+        "@rules_cc//cc:action_names_bzl",
+        "@rules_cc//cc:find_cc_toolchain_bzl",
+        "@rules_cc//cc/common",
+    ],
 )
