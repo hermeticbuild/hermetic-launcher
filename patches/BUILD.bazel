@@ -1,6 +1,3 @@
 exports_files([
     "llvm-avoid-sdk-case-overlays-on-windows-hosts.patch",
-    "rules-rs-windows-rust-linker.patch",
-    "rules-rust-windows-gnu-cc-linker.patch",
-    "xz-s390x-support.patch",
 ])

@@ -1,17 +1,16 @@
-platform(
-    name = "local_gnu",
-    parents = ["@rules_rs//rs/platforms:x86_64-unknown-linux-gnu"],
-    visibility = ["//visibility:public"],
-)
-
-platform(
-    name = "local_windows_msvc",
-    parents = ["@rules_rs//rs/platforms:x86_64-pc-windows-msvc"],
-    visibility = ["//visibility:public"],
-)
-
-platform(
-    name = "local_windows_gnullvm",
-    parents = ["@rules_rs//rs/platforms:x86_64-pc-windows-gnullvm"],
-    visibility = ["//visibility:public"],
-)
+# Keep the legacy platform labels usable without any language toolchains.
+[
+    platform(
+        name = name,
+        constraint_values = [
+            "@platforms//cpu:x86_64",
+            "@platforms//os:" + os,
+        ],
+        visibility = ["//visibility:public"],
+    )
+    for name, os in [
+        ("local_gnu", "linux"),
+        ("local_windows_msvc", "windows"),
+        ("local_windows_gnullvm", "windows"),
+    ]
+]
