@@ -1,4 +1,4 @@
-load(":toolchains_test.bzl", "prebuilt_toolchains_test_suite", "resolved_stubs")
+load(":toolchains_test.bzl", "platforms_name_real_constraints_test", "prebuilt_toolchains_test_suite", "resolved_stubs")
 
 package(default_testonly = True)
 
@@ -30,3 +30,5 @@ prebuilt_toolchains_test_suite(
         "x86_64_windows": ":x86_64_windows",
     },
 )
+
+platforms_name_real_constraints_test(name = "platforms_name_real_constraints_test")

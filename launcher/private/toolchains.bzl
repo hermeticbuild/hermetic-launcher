@@ -25,14 +25,15 @@ _executable_file = rule(
 # The platforms toolchains are registered for. A platform missing from the
 # templates or finalizers dict of a stub source is skipped for that source.
 #
-# (name, cpu, os)
+# (name, cpu, os). `cpu` and `os` name `constraint_value` targets in
+# @platforms//cpu and @platforms//os, not their aliases (`macos`, `arm64`).
 PLATFORMS = [
     ("aarch64_linux", "aarch64", "linux"),
-    ("aarch64_macos", "aarch64", "macos"),
+    ("aarch64_macos", "aarch64", "osx"),
     ("aarch64_windows", "aarch64", "windows"),
     ("s390x_linux", "s390x", "linux"),
     ("x86_64_linux", "x86_64", "linux"),
-    ("x86_64_macos", "x86_64", "macos"),
+    ("x86_64_macos", "x86_64", "osx"),
     ("x86_64_windows", "x86_64", "windows"),
 ]
 
