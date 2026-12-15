@@ -1,5 +1,13 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
 
+platform(
+    name = "apple_silicon",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:osx",
+    ],
+)
+
 [
     launcher_binary(
         name = "small_" + mode,

@@ -1,4 +1,4 @@
-"""Verify and execute unmodified Bazel outputs on the native macOS runner."""
+"""Verify unmodified Bazel outputs and execute them on compatible macOS runners."""
 import os
 from pathlib import Path
 import platform
@@ -7,11 +7,13 @@ import sys
 
 toolchain = sys.argv[1]
 mode = "prebuilt" if toolchain == "prebuilt" else "source"
-arch = platform.machine()
+arch = os.environ.get("TARGET_ARCH", platform.machine())
 flags = ["-c", "opt", "--verbose_failures"]
 if toolchain == "llvm":
     cpu = {"arm64": "aarch64", "x86_64": "x86_64"}[arch]
     flags.append("--platforms=@llvm//platforms:macos_" + cpu)
+elif arch != platform.machine():
+    flags.append("--platforms=//tests/codesign:apple_silicon")
 cases = {
     "small": b"embedded forwarded\n",
     "large": b"embedded:" + b"x" * 32 + b":forwarded",
@@ -36,6 +38,12 @@ for case, expected in cases.items():
     signature = next((line.split("=", 1)[1] for line in info.stdout.splitlines()
                       if line.startswith("Signature=")), "unknown" if not info.returncode else "unsigned")
     verify = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=4", exe])
+    if arch != platform.machine():
+        failed |= actual_arch != arch or verify.returncode != 0
+        rows.append(f"| {case} | {exe.stat().st_size} | {actual_arch} | {signature} | "
+                    f"{'PASS' if not verify.returncode else 'FAIL'} | cross-build |")
+        print("::endgroup::")
+        continue
     # An unsigned Intel executable can still run. Record both results independently.
     try:
         child = subprocess.run([exe, "forwarded"], stdout=subprocess.PIPE, timeout=15)
