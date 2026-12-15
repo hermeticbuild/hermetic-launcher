@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -30,6 +30,13 @@ jobs:
       - name: Verify finalized minimal and large templates
         working-directory: e2e/toolchains
         run: python3 tests/codesign/check.py prebuilt
+      - name: Request an ad hoc signature at link time on Intel
+        if: runner.arch == 'X64'
+        run: |
+          file=launcher/private/rules/source.bzl
+          sed -i '' 's/-Wl,-dead_strip,-x"/-Wl,-dead_strip,-x,-adhoc_codesign"/' "$file"
+          git diff -- "$file"
+          grep -F -- '-Wl,-dead_strip,-x,-adhoc_codesign' "$file"
       - name: Verify source builds with the native toolchain
         if: ${{ !cancelled() }}
         working-directory: e2e/toolchains
