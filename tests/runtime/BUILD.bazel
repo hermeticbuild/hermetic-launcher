@@ -1,0 +1,71 @@
+"""Fixed inputs for release size budgets. No payload executable is built."""
+
+load("//launcher:launcher_binary.bzl", "launcher_binary")
+
+[
+    launcher_binary(
+        name = name + "_" + mode,
+        build_mode = mode,
+        command = "/bin/echo",
+        embedded_args = args,
+    )
+    for name, args in [
+        ("minimal", []),
+        (
+            "direct",
+            ["literal"],
+        ),
+        (
+            "many",
+            ["a"] * 20,
+        ),
+    ]
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "lookup_" + mode,
+        build_mode = mode,
+        command = "./tool",
+        data = ["config.txt"],
+        embedded_args = ["$(rlocationpath :config.txt)"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "search_" + mode,
+        build_mode = mode,
+        command = "node",
+        embedded_args = ["-v"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "full_" + mode,
+        build_mode = mode,
+        command = "node",
+        data = ["config.txt"],
+        embedded_args = ["--config=$(rlocationpath :config.txt)"] + ["argument"] * 15,
+        embedded_env = {"NODE_OPTIONS": "--require=$(rlocationpath :config.txt)"},
+        templated_args = [1],
+        templated_env = ["NODE_OPTIONS"],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+    ]
+]
