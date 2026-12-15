@@ -3,24 +3,14 @@ common --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
 common --enable_platform_specific_config
 common --jobs=50
 
-common --@llvm//config:experimental_stub_libgcc_s
 common --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
 common --nobuild_runfile_links
 common --remote_download_minimal
 
-common:linux --host_platform=//platforms:local_gnu
-common:windows --host_platform=//platforms:local_windows_msvc
 # llvm 0.8+ fetches the MSVC runtime headers, which requires accepting the Visual Studio EULA.
 common:windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
-common:windows --@rules_rust//rust/settings:toolchain_linker_preference=rust
-common:windows --@rules_rust//rust/settings:extra_exec_rustc_flag=-Ccodegen-units=1
 
 common:release -c opt
-common:release --@rules_rust//rust/settings:codegen_units=1
-common:release --@rules_rust//rust/settings:lto=fat
-common:release --@rules_rust//rust/settings:extra_rustc_flag=-Ccodegen-units=1
-common:release --@rules_rust//rust/settings:extra_rustc_flag=-Copt-level=z
-common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 common:release --remote_download_toplevel
 
 common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io

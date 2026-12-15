@@ -1,6 +1,0 @@
-# Override parent config - allow normal linking for finalizer tool
-[build]
-rustflags = []
-
-[target.x86_64-unknown-linux-gnu]
-rustflags = []
