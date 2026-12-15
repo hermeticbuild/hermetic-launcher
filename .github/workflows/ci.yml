@@ -2,262 +2,171 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "1.x"]
   pull_request:
-    branches: [main]
+    branches: [main, "1.x"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-release-binaries:
-    name: Build release binaries
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Configure BuildBuddy RBE
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          if [ -n "${BUILDBUDDY_API_KEY}" ]; then
-            cat >> ~/.bazelrc << EOF
-          common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_cache_compression
-          common:cache --experimental_remote_downloader=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --bes_results_url=https://app.buildbuddy.io/invocation/
-          common:cache --bes_backend=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}
-          common:remote --config=cache
-          common:remote --extra_execution_platforms=//:rbe_platform
-          common:remote --remote_executor=grpcs://hermetic-launcher.buildbuddy.io
-          common:remote --noexperimental_throttle_remote_action_building
-          EOF
-            echo "common --config=remote" >> ~/.bazelrc
-          fi
+      - run: bazel query --ignore_dev_dependency //launcher/...
       - run: bash tools/build-release-binaries.sh artifacts
+      - run: python3 tools/release/verify.py artifacts
+      - run: diff -qr artifacts launcher/private/prebuilt/bin
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - run: python3 tools/release/cross_test.py
+      - run: python3 tools/release/measure.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Exercise a clean module archive
+        run: |
+          python3 tools/release/archive.py /tmp/module.tar.gz
+          mkdir /tmp/released
+          tar -xzf /tmp/module.tar.gz -C /tmp/released
+          cd e2e/toolchains
+          python3 check.py --module /tmp/released
+          python3 check.py --no-compiler --module /tmp/released
+          python3 negative.py
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
           path: artifacts/
           retention-days: 7
 
-  size-report:
-    name: Binary size report
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: bazel test --config=release --test_output=errors //...
+      - run: bazel test --test_output=errors //...
+        working-directory: e2e/bzlmod
+      - run: python3 check.py
+        working-directory: e2e/toolchains
+      - name: Install the Visual Studio 2017 toolset if absent
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise"
+          if (Test-Path "$vs\VC\Tools\MSVC\14.16.*\bin\Hostx64\x64\cl.exe") { exit 0 }
+          $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+          $options = "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.v141.x86.x64 --quiet --norestart"
+          $install = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru
+          if ($install.ExitCode -notin 0, 3010) { throw "Installer exited with $($install.ExitCode)" }
+      - name: Check the Visual Studio 2017 compiler
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: e2e/toolchains
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=14.16
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O1 /GS- /Zl /Gy /I..\..\launcher\private\runtime bazel-bin\rich_source.exe.launcher.cc /link /nodefaultlib /subsystem:console /entry:start_windows kernel32.lib /out:compat.exe
+          if errorlevel 1 exit /b 1
+          set RUNFILES_DIR=%CD%
+          compat.exe
+
+  downstream:
+    # The LLVM 19 archive links ld.lld against libxml2.so.2.
+    runs-on: ${{ matrix.provider == 'llvm' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel: ["8.8.2", "9.1.0"]
+        provider: [gcc, clang, llvm, zig, none]
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+    defaults:
+      run:
+        working-directory: e2e/toolchains
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test one provider at a time
+        run: |
+          case "${{ matrix.provider }}" in
+            none) python3 check.py --no-compiler ;;
+            gcc|clang)
+              export CC=$(command -v "${{ matrix.provider }}")
+              python3 check.py --compiler "${{ matrix.provider }}" ;;
+            llvm)
+              cat llvm.MODULE.bazel >> MODULE.bazel
+              python3 check.py --compiler toolchains_llvm ;;
+            zig)
+              cat zig.MODULE.bazel >> MODULE.bazel
+              python3 check.py --compiler zig_config
+              bazel build --platforms=//:linux_arm64 //:echo_source //:mixed //:exec
+              readelf -h bazel-bin/echo_source | grep AArch64
+              for output in {builder,functional}_{prebuilt,auto,source}.exe; do
+                readelf -h "bazel-bin/mixed_$output" | grep AArch64
+                readelf -h "bazel-bin/exec_$output" | grep X86-64
+              done
+              bazel build --jobs=2 --platforms=//:wasi //:echo_source //:spaces_auto //:adopted
+              node wasi_test.cjs ;;
+          esac
+
+  older-compilers:
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    permissions:
-      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: bazel build //:echo_source //:rich_source
+        working-directory: e2e/toolchains
+      - run: |
+          mkdir -p /tmp/compat
+          cp launcher/private/runtime/*.{h,ld} e2e/toolchains/bazel-bin/{echo,rich}_source.launcher.cc /tmp/compat/
+          docker run --rm -v /tmp/compat:/work -w /work debian:buster bash -ec '
+            # The image includes a newer libc6 than the main archive. Get matching headers.
+            echo "deb http://archive.debian.org/debian buster main" > /etc/apt/sources.list
+            echo "deb http://archive.debian.org/debian-security buster/updates main" >> /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false update
+            apt-get install -y --no-install-recommends g++-8 clang-7 python3
+            ln -sf /usr/bin/python3 /usr/local/bin/python
+            for compiler in g++-8 clang++-7; do
+              for src in *.launcher.cc; do
+                "$compiler" -std=c++14 -Os -ffreestanding -fno-stack-protector -static -nostdlib -Wl,-T,source.ld,-s "$src" -o launcher
+                RUNFILES_DIR=/work ./launcher
+              done
+            done'
+      - name: Exercise a RHEL 8 compatible distribution
+        run: |
+          docker run --rm -v /tmp/compat:/work -w /work almalinux:8 bash -ec '
+            dnf -y install gcc-c++ python3
+            ln -sf /usr/bin/python3 /usr/local/bin/python
+            for src in *.launcher.cc; do
+              g++ -std=c++14 -Os -ffreestanding -fno-stack-protector -static -nostdlib -Wl,-T,source.ld,-s "$src" -o launcher
+              RUNFILES_DIR=/work ./launcher
+            done'
+
+  upgrades:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
-      - name: Configure BuildBuddy RBE
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          if [ -n "${BUILDBUDDY_API_KEY}" ]; then
-            cat >> ~/.bazelrc << EOF
-          common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_cache_compression
-          common:cache --experimental_remote_downloader=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --bes_results_url=https://app.buildbuddy.io/invocation/
-          common:cache --bes_backend=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}
-          common:remote --config=cache
-          common:remote --extra_execution_platforms=//:rbe_platform
-          common:remote --remote_executor=grpcs://hermetic-launcher.buildbuddy.io
-          common:remote --noexperimental_throttle_remote_action_building
-          EOF
-            echo "common --config=remote" >> ~/.bazelrc
-          fi
-      # Older bases pin an llvm whose default macOS SDK snapshot (web.archive.org) no
-      # longer matches its checksum. Pin the same SDK as MODULE.bazel does so the base
-      # still builds. Not needed (and skipped) once the base pins its own.
-      - name: Pin macOS SDK for base build
-        run: |
-          grep -q 'osx.from_archive' MODULE.bazel && exit 0
-          cat >> MODULE.bazel << 'EOF'
-
-          osx_base_pin = use_extension("@llvm//extensions:osx.bzl", "osx", dev_dependency = True)
-          osx_base_pin.from_archive(
-              sha256 = "5f044578cd78a3a9b9c965a42d56bad609ee5d252e1d4e6aa7c42fc3f35fee7b",
-              strip_prefix = "Payload/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk",
-              type = "pkg",
-              urls = ["https://swcdn.apple.com/content/downloads/09/08/047-91568-A_Y1CFZWQCD4/4xekpyz43i26dbp4enxfro8eb1q7wiujh5/CLTools_macOSNMOS_SDK.pkg"],
-          )
-          EOF
-      - name: Build base binaries
-        run: bash tools/build-release-binaries.sh /tmp/artifacts-base
-      - name: Record base sizes
-        run: |
-          shopt -s nullglob
-          for f in /tmp/artifacts-base/runfiles-stub-* /tmp/artifacts-base/finalize-stub-*; do
-            [ -f "$f" ] || continue
-            printf '%s %d\n' "$(basename "$f")" "$(stat -c%s "$f")"
-          done > /tmp/sizes-base.txt
-          rm -rf /tmp/artifacts-base
+          path: launcher
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Build PR binaries
-        run: bash tools/build-release-binaries.sh /tmp/artifacts-pr
-      - name: Record PR sizes
-        run: |
-          shopt -s nullglob
-          for f in /tmp/artifacts-pr/runfiles-stub-* /tmp/artifacts-pr/finalize-stub-*; do
-            [ -f "$f" ] || continue
-            printf '%s %d\n' "$(basename "$f")" "$(stat -c%s "$f")"
-          done > /tmp/sizes-pr.txt
-          rm -rf /tmp/artifacts-pr
-      - name: Generate size report
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 tools/binary-size-report.py \
-            /tmp/sizes-base.txt /tmp/sizes-pr.txt \
-            "$BASE_SHA" "$PR_SHA" | tee /tmp/size-report.md
-          cat /tmp/size-report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Post PR comment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: |
-          if [ "$IS_FORK" = "true" ]; then
-            echo "Fork PR — binary size report is in the job summary above."
-            exit 0
-          fi
-          EXISTING_ID=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-            --jq 'map(select(.body | startswith("<!-- binary-size-report -->"))) | first | .id // empty')
-          if [ -n "$EXISTING_ID" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$EXISTING_ID" \
-              -X PATCH -f body="$(cat /tmp/size-report.md)"
-          else
-            gh pr comment "$PR_NUMBER" --body "$(cat /tmp/size-report.md)"
-          fi
-
-  test-query:
-    name: Query test
-    runs-on: ubuntu-latest
-    steps:
+          repository: bazel-contrib/rules_img
+          ref: d4ca4144a19fbdbfd19f21e8b2426573d5db75de
+          path: img
       - uses: actions/checkout@v4
-      - run: bazel query --ignore_dev_dependency //launcher/...
-      - run: bazel query //...
-
-  test-linux:
-    name: Test Linux
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure BuildBuddy RBE
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        with:
+          repository: aspect-build/rules_py
+          ref: ce55d08ddc0ca0fa508b6a0a2905abb97462de37
+          path: py
+      - name: Build an image through the local sink
+        working-directory: img
         run: |
-          if [ -n "${BUILDBUDDY_API_KEY}" ]; then
-            cat >> ~/.bazelrc << EOF
-          common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_cache_compression
-          common:cache --experimental_remote_downloader=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --bes_results_url=https://app.buildbuddy.io/invocation/
-          common:cache --bes_backend=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}
-          common:remote --config=cache
-          common:remote --extra_execution_platforms=//:rbe_platform
-          common:remote --remote_executor=grpcs://hermetic-launcher.buildbuddy.io
-          common:remote --noexperimental_throttle_remote_action_building
-          EOF
-          fi
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=remote} --config=release //integration-tests:integration_test
-      # End-to-end launcher_binary tests, run against BOTH the prebuilt (downloaded)
-      # and the source-built stubs (see //e2e). --config=release builds the
-      # source-built stubs exactly as they ship.
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} --config=release //e2e:all
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} //...
-        working-directory: e2e/bzlmod
-
-  test-macos:
-    name: Test macOS
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure BuildBuddy remote cache
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          if [ -n "${BUILDBUDDY_API_KEY}" ]; then
-            cat >> ~/.bazelrc << EOF
-          common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_cache_compression
-          common:cache --experimental_remote_downloader=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --bes_results_url=https://app.buildbuddy.io/invocation/
-          common:cache --bes_backend=grpcs://hermetic-launcher.buildbuddy.io
-          common:cache --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}
-          EOF
-          fi
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} --config=release //integration-tests:integration_test
-      # The same suite against the x86_64 stub, which this Apple silicon runner
-      # executes under Rosetta. A register the kernel clobbers is only caught on the
-      # arch whose register allocation parks a live value in it, so the host-arch run
-      # above cannot see it (see integration-tests/BUILD.bazel). Idempotent: exits 0
-      # when Rosetta is already present.
-      - run: sudo softwareupdate --install-rosetta --agree-to-license
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} --config=release //integration-tests:integration_test_x86_64_macos
-      # End-to-end launcher_binary tests, run against BOTH the prebuilt (downloaded)
-      # and the source-built stubs (see //e2e). --config=release builds the
-      # source-built stubs exactly as they ship.
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} --config=release //e2e:all
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: bazel test ${BUILDBUDDY_API_KEY:+--config=cache} //...
-        working-directory: e2e/bzlmod
-
-  test-windows:
-    name: Test Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure BuildBuddy remote cache
-        env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          if ($env:BUILDBUDDY_API_KEY) {
-            $lines = @(
-              "common:cache --remote_cache=grpcs://hermetic-launcher.buildbuddy.io",
-              "common:cache --remote_cache_compression",
-              "common:cache --experimental_remote_downloader=grpcs://hermetic-launcher.buildbuddy.io",
-              "common:cache --bes_results_url=https://app.buildbuddy.io/invocation/",
-              "common:cache --bes_backend=grpcs://hermetic-launcher.buildbuddy.io",
-              "common:cache --remote_header=x-buildbuddy-api-key=$env:BUILDBUDDY_API_KEY"
-            )
-            Add-Content "$env:USERPROFILE\.bazelrc" $lines
-          }
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          $config = if ($env:BUILDBUDDY_API_KEY) { "--config=cache" } else { $null }
-          bazel --output_user_root=C:/b test $config --config=release --test_output=errors //integration-tests:integration_test
-      # End-to-end launcher_binary tests, run against BOTH the prebuilt (downloaded)
-      # and the source-built stubs (see //e2e). --config=release builds the
-      # source-built stubs exactly as they ship.
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          $config = if ($env:BUILDBUDDY_API_KEY) { "--config=cache" } else { $null }
-          bazel --output_user_root=C:/b test $config --config=release --test_output=errors //e2e:all
-      - env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
-        run: |
-          $config = if ($env:BUILDBUDDY_API_KEY) { "--config=cache" } else { $null }
-          bazel test $config //...
-        working-directory: e2e/bzlmod
+          pkg=$(echo tests/push/long_package_path_*/nested_package_path_*)
+          bazel build --override_module=hermetic_launcher="$GITHUB_WORKSPACE/launcher" "//$pkg:local_push"
+      - name: Run through the Python virtual environment symlink
+        working-directory: py/e2e/cases
+        run: bazel run --override_module=hermetic_launcher="$GITHUB_WORKSPACE/launcher" //hermetic-launcher-1116:hello | grep -x hello
