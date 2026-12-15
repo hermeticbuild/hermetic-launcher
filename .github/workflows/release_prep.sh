@@ -6,20 +6,8 @@ set -euo pipefail
 
 TAG=$1
 
-echo "Building release archive tool..." >&2
-cd tools/create-release-archive
-cargo build --release >&2
-cd ../..
-
-echo "Creating dist/ directory..." >&2
 mkdir -p dist
-
-echo "Creating release archive..." >&2
-tools/create-release-archive/target/release/create-release-archive \
-    "$TAG" \
-    "dist/hermetic_launcher-${TAG}.tar.gz"
-
-echo "Archive created at dist/hermetic_launcher-${TAG}.tar.gz" >&2
+python3 tools/release/archive.py "dist/hermetic_launcher-${TAG}.tar.gz"
 
 echo "Packaging Starlark docs..." 1>&2
 # Add generated API docs to the release, see https://github.com/bazelbuild/bazel-central-registry/issues/5593
