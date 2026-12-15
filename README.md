@@ -1,19 +1,8 @@
 # Hermetic Launcher
 
-Tiny, cross-platform native launchers that replace shell-script wrappers in Bazel.
-A launcher resolves its target's runfiles, forwards arguments, and `exec`s the real
-program — in ~16–30 KB, identically on Linux, macOS, and Windows.
-
-## Why
-
-Bazel rules often wrap tools in generated shell scripts to set up runfiles. Shell
-scripts aren't portable: bash doesn't run on Windows, `.bat` doesn't run on Unix.
-Hermetic Launcher replaces them with a small native binary that does the same job on
-every platform. Each launcher is produced by byte-patching a prebuilt template, so a
-build on *any* host can emit a launcher for *any* target platform — deterministically
-and with byte-identical output.
-
----
+Build a tiny native Bazel launcher that resolves runfiles, sets up the child’s
+environment and forwards arguments. Linux launchers are fully static and use
+neither glibc nor musl. The runtime and finalizer are C++14.
 
 ## Use in Bazel
 
@@ -53,14 +42,81 @@ bazel run //:hash_file -- --extra-flag
 `RUNFILES_DIR`, `RUNFILES_MANIFEST_FILE`, and `JAVA_RUNFILES` are exported to the child
 process so it can use Bazel's runfiles libraries.
 
-### Attributes
+### Choose how each launcher is built
 
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `entrypoint` | label (required) | Executable to run. Always resolved through runfiles. |
-| `embedded_args` | string list | Arguments baked into the binary. Support location expansion; any `$(rlocationpath …)` / `$(rlocationpaths …)` arg is auto-marked for runfiles resolution. |
-| `data` | label list | Runtime files; included in the launcher's runfiles tree. |
-| `transformed_args` | int list | Indices of args to resolve through runfiles (`0` = entrypoint, `1` = first `embedded_args` entry, …). Default `[]` auto-detects (entrypoint + `$(rlocationpath …)` args). An explicit list **replaces** the default — include `0` to keep resolving the entrypoint. `[-1]` disables all resolution. |
+Set `build_mode` on `launcher_binary`, `launcher.compile_stub` or a builder’s
+`.compile` call. There is no global flag.
+
+| Mode | Behavior |
+| --- | --- |
+| `auto` (default) | Compile directly when Bazel resolves a compatible C++ toolchain. Otherwise silently use a prebuilt. |
+| `source` | Require a compatible C++ toolchain for the launcher platform. |
+| `prebuilt` | Patch a matching template with the execution platform’s finalizer. No compiler is needed. |
+
+Once Bazel selects a compiler, errors from configuration, compilation or linking
+stop the build. A broken toolchain repository can also fail before rule analysis.
+
+Bazel chooses the minimal template when the executable and embedded arguments
+fit in **10 entries of at most 256 bytes each**, after location expansion.
+`PATH` lookup, embedded environment variables, templates and larger arguments
+automatically select the larger variant. Forwarded runtime arguments never
+affect this decision. Both templates grow to fit the encoded data. The
+minimal template reserves no space for unused arguments. Source builds
+embed only the supplied bytes and compile only the required features. They
+have no placeholders and no finalizer action. Both paths respect the operating
+system, compiler and file format limits without further argument caps.
+
+### Direct commands, templates and environment values
+
+Use exactly one of `entrypoint` (an executable label) and `command` (a string).
+An absolute path or a path such as `./bin/node` runs directly. Relative paths
+start in the caller’s working directory. A bare name searches the effective
+`PATH` after environment updates. Direct commands depend on the runtime
+machine providing the requested executable.
+
+```python
+launcher_binary(
+    name = "run_node",
+    command = "node",
+    build_mode = "auto",
+    embedded_args = [
+        "$(rlocationpath :app.js)",
+        "--config=$(rlocationpath :a),$(rlocationpath :b)",
+    ],
+    transformed_args = [1],
+    templated_args = [2],
+    embedded_env = {
+        "LOG_LEVEL": "debug",
+        "CONFIG": "$(rlocationpath :a)",
+        "NODE_OPTIONS": "--require=$(rlocationpath :bootstrap.js)",
+    },
+    transformed_env = ["CONFIG"],
+    templated_env = ["NODE_OPTIONS"],
+    data = [":app.js", ":a", ":b", ":bootstrap.js"],
+)
+```
+
+| Mode | Arguments | Environment values |
+| --- | --- | --- |
+| Raw | Pass the value after ordinary Bazel location expansion. Skip runtime conversion. | Literal strings, including dollar signs. |
+| Whole runfile | List indices in `transformed_args`. | List keys in `transformed_env`. |
+| Template | List indices in `templated_args`. | List keys in `templated_env`. |
+
+Argument 0 is the executable. The first entry of `embedded_args` is index 1.
+An empty `transformed_args` keeps legacy inference for an executable label and
+arguments containing `$(rlocationpath ...)` or `$(rlocationpaths ...)`.
+An explicit list replaces inference. Preserve index 0 for label-based lookup.
+`[-1]` disables whole-argument lookup. Explicit `templated_args` still work,
+so one argument can keep a raw logical path while another resolves a template. Each
+`$(rlocationpath ...)` in a template resolves separately and the result
+stays one argument or value. No shell evaluates the pieces.
+
+`export_runfiles_env` defaults to `auto`. Existing label-based calls export
+runfiles variables. Direct commands export them only when lookup or `data`
+requires runfiles. `always` requests export. `never` leaves the inherited
+variables alone while still resolving marked paths. Lookup uses the original
+environment, then the launcher applies export policy and embedded overrides.
+Embedded data is visible in the executable and build outputs. Keep secrets out.
 
 ### Low-level rule API
 
@@ -75,7 +131,7 @@ def _impl(ctx):
     (launcher.entrypoint(ctx.executable.tool)
         .runfiles(ctx.file.config)
         .embedded_args("--verbose")
-        .compile(ctx, output_file = exe))  # cfg = "target" by default, or cfg = "exec"
+        .compile(ctx, output_file = exe))
     ...
 ```
 
@@ -85,7 +141,7 @@ def _impl(ctx):
 | `.runfiles(*files)` | Append `File`s, each marked for runfiles resolution. |
 | `.embedded_args(*args)` | Append literal string arguments. |
 | `.raw_transformed_args(*args)` | Append string arguments marked for runfiles resolution (for paths not backed by a `File`). |
-| `.compile(ctx, output_file, cfg, template_exec_group, template_file)` | Run the finalizer and emit the launcher. `cfg` is `"target"` (default) or `"exec"`. |
+| `.compile(ctx, output_file, build_mode, template_file)` | Build the launcher for the target platform. |
 
 The builder is a thin wrapper over a set of functional helpers, which remain available
 for cases that need direct control over the `(embedded_args, transformed_args)` lists:
@@ -100,7 +156,7 @@ def _impl(ctx):
         arg = "--verbose", embedded_args = embedded, transformed_args = transformed)
     launcher.compile_stub(
         ctx = ctx, embedded_args = embedded, transformed_args = transformed,
-        output_file = exe, cfg = "target")  # or cfg = "exec"
+        output_file = exe)
     ...
 ```
 
@@ -111,30 +167,53 @@ def _impl(ctx):
 | `append_embedded_arg(arg, …)` | Append a literal string argument. |
 | `append_raw_transformed_arg(arg, …)` | Append a string argument marked for resolution. |
 | `to_rlocation_path(file)` | Convert a `File` to its rlocation path string. |
-| `compile_stub(ctx, embedded_args, transformed_args, output_file, cfg, template_exec_group, template_file)` | Run the finalizer to emit the launcher. `cfg` is `"target"` (default) or `"exec"`. |
+| `compile_stub(ctx, embedded_args, transformed_args, output_file, build_mode, template_file)` | Build the launcher for the target platform. |
 
-Declare the relevant toolchains on your rule:
+### Upgrade a custom rule
+
+Existing declarations using `launcher.finalizer_toolchain_type` and
+`launcher.template_toolchain_type`
+keep using prebuilts. Existing consumer calls, mutable lists, output files
+and explicitly supplied `template_file` values still work. A supplied file
+must be from the same release and support the requested features.
+
+To opt in, merge the requirements into the rule declaration. Existing calls
+then default to `auto`. Choose `source` or `prebuilt` separately for any output.
 
 ```python
-toolchains = [
-    launcher.finalizer_toolchain_type,
-    launcher.template_toolchain_type,       # for cfg = "target"
-    # launcher.template_exec_toolchain_type # for cfg = "exec"
-]
+req = launcher.rule_requirements()
+my_rule = rule(
+    implementation = _impl,
+    attrs = dict(req.attrs, tool = attr.label(executable = True, cfg = "target")),
+    toolchains = req.toolchains,
+    fragments = req.fragments,
+)
 ```
 
----
+Existing rules can keep passing `exec_groups = req.exec_groups`. The mapping
+is empty. Both `.compile()` and `launcher.compile_stub()` build for the target
+platform. You can omit `cfg` or pass `cfg = "target"` explicitly.
 
-## Standalone use (without Bazel)
+Bazel selects the execution
+platform for the compiler, linker and optional strip tool through the C++
+toolchain. Source builds ignore any supplied template.
 
-The launcher is two binaries per platform, downloadable from
-[GitHub releases](https://github.com/hermeticbuild/hermetic-launcher/releases):
+Use `launcher.command("node")` in place of `launcher.entrypoint(file)` for
+direct executables. In the functional API, pass `command = "node"` and omit
+the executable from `embedded_args`. Indices still count the executable.
+Custom rules can pass `launcher.template("--config=", ctx.file.config)`
+as a marked template, or supply Bazel location expressions with their target
+list in `data`. Pass `File` values or logical runfile strings for whole-path
+environment values. The rule still owns the runfiles in its `DefaultInfo`.
+See [working custom rules](e2e/toolchains/fixtures.bzl).
 
-- **`runfiles-stub-<arch>-<os>`** — the _template_: a complete stub with placeholder
-  bytes where the arguments go.
-- **`finalize-stub-<arch>-<os>`** — the _finalizer_: patches a template's placeholders
-  with concrete arguments and writes a ready-to-run launcher. It is pure byte patching,
-  so it runs on any host and targets any platform.
+## Standalone use
+
+Each release includes `runfiles-stub-<arch>-<os>`, the expandable
+`runfiles-stub-large-<arch>-<os>` and `finalize-stub-<arch>-<os>`.
+Windows files have an `.exe` suffix. Use the finalizer for your build host
+with a template for the destination. The finalizer verifies template hashes
+before writing. Older templates and already finalized files are rejected.
 
 ```bash
 # Bake `_main/echo` into a launcher and mark argument 0 for runfiles resolution.
@@ -154,107 +233,125 @@ finalize-stub --template <PATH> [OPTIONS] -- <arg0> [arg1 ...]
 
 -t, --template <PATH>            Template binary to patch (required)
 -o, --output <PATH>              Output path (default: stdout; chmod +x on Unix)
-    --transform <N>              Mark embedded arg N (0–9) for runfiles resolution.
+    --transform <N>              Mark embedded arg N for runfiles resolution.
                                  Repeatable or comma-separated. Default: none.
     --export-runfiles-env <B>    Export RUNFILES_DIR/RUNFILES_MANIFEST_FILE/JAVA_RUNFILES
                                  to the child (default: true)
 -v, --verbose                    Verbose output
 ```
 
-Up to 10 embedded arguments (`arg0`–`arg9`), each ≤ 256 bytes. `arg0` is the program to
-execute; the rest are its leading arguments. Runtime arguments are unrestricted.
+The minimal template holds 10 entries including the executable. Use the larger
+template for longer invocations. The finalizer also accepts the internal
+`--config FILE` stream emitted by Bazel for advanced configurations.
 
 ### Runfiles discovery
 
-At startup the finalized launcher selects one runfiles source from:
+When resolution or export is needed, the launcher checks two sources in order.
 
 1. `$RUNFILES_DIR` and `$RUNFILES_MANIFEST_FILE`
 2. `<executable>.runfiles/` and `<executable>.runfiles_manifest`
 
 Valid environment-provided sources take precedence over adjacent sources. When both
 sources exist at the same precedence, the runfiles directory wins on platforms that
-materialize the runfiles tree (Linux, macOS); on Windows the tree is not materialized
+materialize the runfiles tree (Linux, macOS). On Windows the tree is not materialized
 by default and the directory is sparse, so the manifest wins there. Every argument
 marked `--transform` resolves only through the selected source (manifest lookup or
 directory join; tree-artifact prefixes supported), and only that source is exported to
-the child. Absolute paths (leading `/`) pass through unchanged. The launcher then
-appends its own runtime arguments and replaces itself with the target.
+the child. Absolute paths (leading `/`) pass through unchanged. The launcher appends runtime arguments and starts the target.
 
 ---
 
-## How it works
+For compatibility, the launcher reports startup errors on stdout and exits
+with a nonzero status. The finalizer reports errors on stderr so it can
+write a binary to stdout.
 
-```
-runfiles-stub (template)           finalize-stub                  launcher
-┌────────────────────────┐         patches placeholders:         ┌──────────────────────┐
-│ argc / flags / arg0..N │  ──────▶  argc, transform bitmask,  ─▶│ same size, runs the  │
-│   = placeholder bytes  │           export flag, arg values     │ embedded program     │
-└────────────────────────┘                                       └──────────────────────┘
-```
+## Platforms with source and prebuilt support
 
-The finalizer scans the template for fixed-size placeholder byte patterns and
-overwrites them in place — argument count, a bitmask of which args to resolve, the
-export-env flag, and the argument strings. Output size equals input size, and the
-result is identical regardless of which host produced it.
+| OS | Architectures |
+| --- | --- |
+| Linux | x86_64, AArch64, s390x, ARMv7 hard-float |
+| macOS | x86_64, arm64 |
+| Windows | x86_64, arm64 |
 
-| OS      | Arches                 | Entry           | Syscall layer         | Process exec            | Notes                                                                 |
-| ------- | ---------------------- | --------------- | --------------------- | ----------------------- | --------------------------------------------------------------------- |
-| Linux   | x86_64, aarch64, s390x | custom `_start` | raw syscalls, no libc | `execve`                | fully static (musl), zero deps                                        |
-| macOS   | x86_64, aarch64        | `main`          | libSystem             | `execve`                | finalizer re-signs ad-hoc (patching invalidates the Mach-O signature) |
-| Windows | x86_64, aarch64        | `main`          | Win32 (UTF-16)        | `CreateProcessW` + wait | converts `/` → `\`                                                    |
+For Linux ARMv7 use `@platforms//cpu:armv7`. Hosts detected as `armv7l`
+may use `aarch32` and need the same hard-float ABI. AArch64 is separate.
+The C++ compatibility baselines are GCC 8, Clang 7 and Visual Studio 2017
+15.9. The test matrix also exercises current toolchains, Bazel 8 and Bazel 9.
 
-The stubs are `no_std` Rust with a static-arena allocator. Patched Mach-O binaries are
-re-signed automatically by the finalizer.
+## Additional source targets
 
-### Supported platforms
+The public rule and custom rules that declare `launcher.rule_requirements()`
+use the same platform selection. Use `auto` or `source` with a C++ toolchain
+for the target. A failed compile or link is an error. The prebuilt set
+covers only the platforms in the table.
 
-Templates and finalizers are released for all seven targets above. Bazel toolchains are
-auto-registered for **Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64/aarch64**;
-the **s390x** binaries ship in releases for standalone use.
+* Linux and macOS use raw system calls. Linux also supports RISC-V 64
+  (`@platforms//cpu:riscv64`) from source. Linux requires an implemented
+  syscall ABI so the executable remains static and libc-free.
+* Windows uses the native Win32 APIs on both supported 64-bit architectures.
+* On other operating systems, the [POSIX backend](launcher/private/runtime/posix.h)
+  uses the toolchain's normal startup files and libc. It needs a POSIX-like
+  file API, `environ` and `execve`. It uses read-only file mappings when
+  available and otherwise reads a manifest into one allocation. For adjacent
+  runfiles it uses the supplied `argv[0]` and searches the inherited `PATH`
+  for a bare name. Set `RUNFILES_DIR` or `RUNFILES_MANIFEST_FILE` if the host
+  supplies a synthetic program name.
 
----
+WASI Preview 1 has no process replacement API. A WASI host must provide the
+`hermetic_launcher.execve` import and authorize each execution request.
+On wasm32 the three `i32` parameters point to the executable path, argument
+vector and environment vector in guest memory. Strings are NUL-terminated
+and each vector ends with a null pointer. On failure return a positive WASI
+errno as an `i32`. A successful handoff must end the launcher invocation.
+The [test host](e2e/toolchains/wasi_test.cjs) shows how to read a request.
+It captures the request without starting a child.
 
-## Build & test
+## Build, verify and update
 
-Requires [Bazel](https://bazel.build) (see `.bazelversion`; Bazelisk picks it up).
-Cross-compilation is handled entirely by Bazel via `rules_rs` and LLVM toolchains.
+Use Bazelisk with the repository’s pinned Bazel version. The root registers
+`@llvm` only for development. Consumers provide their own optional C++
+toolchain. The module includes the matching 24 binaries and their checksums,
+so prebuilt mode needs no compiler or separate download.
 
 ```bash
-# Build every release binary (7 templates + 7 finalizers) into ./artifacts
+bazel test //...
+(cd e2e/toolchains && python3 check.py && python3 check.py --no-compiler)
 bash tools/build-release-binaries.sh artifacts
-
-# Tests
-bazel test //integration-tests:integration_test   # finalize + run on the host platform
-bazel test //e2e:all                               # launcher_binary chain vs. BOTH stub sources
-(cd e2e/bzlmod && bazel test //...)                # launcher_binary wrapping cc/go/py/sh
+python3 tools/release/verify.py artifacts
+python3 tools/release/measure.py
 ```
 
-`//e2e:all` runs the same launcher chain twice — `e2e_chain_prebuilt` against the
-prebuilt stubs downloaded from the release, and `e2e_chain_source_built` against the
-stubs freshly built from this checkout (a per-target transition flips
-`//launcher/private:stub_source`; add `--config=release` to build them exactly as they
-ship). `e2e/bzlmod` is the downstream/BCR test module: it consumes the published
-launcher as an external Bazel module, so it only exercises the prebuilt stubs.
+The [runtime](launcher/private/runtime) shares one invocation encoding across
+both build paths. The [finalizer](finalize-stub/main.cc) stores the argument
+and environment counts in the template header. It grows the last read-only
+ELF segment or PE section. On macOS it uses spare space at the end of
+`__TEXT`, moves `__LINKEDIT` if necessary and regenerates the ad hoc
+signature. On Windows the launcher starts the child
+with a quoted prefix and preserves the original UTF-16 argument tail. On
+Unix the child replaces the launcher process.
 
-`flake.nix` provides a dev shell (Rust, Wine for Windows testing, gdb).
+Linux source builds for direct paths with literal arguments and no
+environment changes skip runfiles discovery and the general argument
+decoder. With zero or one embedded argument they reuse the startup argument
+vector. Longer prefixes allocate one array of pointers. All three cases
+preserve the caller's environment and forward runtime arguments.
 
-## Updating the prebuilt binaries
+When the selected C++ toolchain exposes `llvm-strip` as its strip tool,
+Linux builds remove ELF section headers after linking. Program headers and
+the non-executable stack declaration remain intact. Other toolchains use
+linker stripping alone. No extra LLVM installation is required.
 
-1. Check out the latest commit of `main` and create a `binaries-YYYYMMDD` tag, then push it:
-   ```bash
-   git checkout main && git pull
-   git tag binaries-$(date +%Y%m%d)
-   git push origin binaries-$(date +%Y%m%d)
-   ```
-2. The [release workflow](.github/workflows/release.yml) builds all 14 binaries and publishes a GitHub release with a `SHA256SUMS.txt`.
-3. Once the release is published, run the updater and commit:
-   ```bash
-   bazel run //tools:update-binaries
-   git add launcher/private/extensions.bzl
-   git commit -m "chore: update prebuilt binaries to binaries-YYYYMMDD"
-   ```
+Run `bash tools/update-binaries.sh` after changing the runtime or finalizer.
+The script rebuilds and validates a complete set before copying it into
+`launcher/private/prebuilt/bin`. Use `--tag binaries-YYYYMMDD` to import a
+matching published set. The release build uses the pinned LLVM binaries
+on Linux. Run `python3 tools/release/archive.py /tmp/launcher.tar.gz` to
+stage a module archive locally.
 
----
+[Size budgets](tools/release/budgets.json) are measured in bytes on fixed
+fixtures with the release toolchain. Run `python3 tools/release/measure.py
+--update` only for a reviewed change to those baselines. The limits apply
+to CI fixtures, never to a caller’s arguments or environment.
 
 ## License
 
