@@ -15,3 +15,4 @@ Thumbs.db
 # Bazel output directories
 bazel-*
 dist
+/e2e/*/MODULE.bazel.lock
