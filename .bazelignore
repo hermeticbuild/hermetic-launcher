@@ -1,2 +1,2 @@
-launcher/private/smoke
 e2e/bzlmod
+e2e/toolchains

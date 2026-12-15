@@ -1,0 +1,118 @@
+"""Run from this independent module. No C++ child or launcher dev toolchain."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--no-compiler", action="store_true")
+parser.add_argument("--compiler", default="")
+parser.add_argument("--module")
+opt = parser.parse_args()
+flags = ["--override_module=hermetic_launcher=" + opt.module] if opt.module else []
+if opt.no_compiler:
+    flags += ["--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1", "--repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1"]
+
+
+def bazel(command, *args, success=True):
+    r = subprocess.run([os.environ.get("BAZEL", "bazel"), command, *flags, *args],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if (r.returncode == 0) != success:
+        raise RuntimeError(r.stdout)
+    return r.stdout
+
+
+def graph(target):
+    return bazel("aquery", "//:" + target, "--output=text")
+
+
+def exe(name):
+    return (out / (name + (".exe" if os.name == "nt" else ""))).absolute()
+
+
+def launch(path, *args, cwd=None, env=None):
+    return subprocess.check_output([path, *args], text=True, cwd=cwd, env=env, timeout=20).strip()
+
+
+out = Path("bazel-bin")
+if opt.no_compiler:
+    bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:legacy", "//:adopted",
+          "//:external_entrypoint")
+    assert "LauncherFinalize" in graph("echo_auto")
+    assert "LauncherFinalize" in graph("adopted")
+    assert "requires a compatible C++ toolchain" in bazel("build", "//:echo_source", success=False)
+    assert exe("echo_auto").read_bytes() == exe("echo_prebuilt").read_bytes()
+    print("Compiler-free fallback and forced-mode diagnostic passed")
+    raise SystemExit(0)
+
+bazel("build", "//...")
+for name in ["rich_auto", "echo_source", "adopted"]:
+    actions = graph(name)
+    assert "LauncherCompile" in actions and "LauncherLink" in actions, actions
+    assert "LauncherFinalize" not in actions
+    if os.name != "nt" and os.uname().sysname == "Linux":
+        assert not any(x in actions for x in ("-lstdc++ ", "-lc ", "-lpthread ", "-lm "))
+    if opt.compiler:
+        assert opt.compiler in actions, actions
+for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many"]:
+    actions = graph(name)
+    assert "LauncherFinalize" in actions and "LauncherCompile" not in actions, actions
+    assert ("runfiles-stub-large-" in actions) == (name in ("long", "many"))
+
+clean = {k: v for k, v in os.environ.items() if k not in
+         ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES")}
+with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
+    tree = Path(work)
+    manifest = tree / "MANIFEST"
+    path = tree / "_main" / "config.txt"
+    path.parent.mkdir()
+    path.write_text("example")
+    manifest.write_text("_main/config.txt " + str(path) + "\n")
+    for mode in ["source", "prebuilt", "auto"]:
+        for key, value in [("RUNFILES_DIR", tree), ("RUNFILES_MANIFEST_FILE", manifest)]:
+            env = {**clean, key: str(value)}
+            extra = ["", 'a"b', "x y\\", "☃"] * 64
+            args, config, text, raw, directory = json.loads(launch(exe("rich_" + mode), *extra, env=env))
+            assert args == [f"--files={path},{path}", "é" * 129] + ["entry"] * 32 + [str(path)] + extra
+            assert (config, text, raw) == (str(path), f"a={path}!", "$SHELL")
+            assert directory == (str(tree) if key == "RUNFILES_DIR" else None)
+            for group in ("mixed", "exec"):
+                outputs = [launch(out / f"{group}_{style}_{mode}.exe", env=env)
+                           for style in ("builder", "functional")]
+                assert outputs[0] == outputs[1] and str(path) in outputs[0]
+        if os.name != "nt":
+            assert launch(exe("echo_" + mode), "ok", env=clean) == "hello héllo ok"
+    for mode in ("source", "prebuilt"):
+        assert launch(exe("data_" + mode), env={**clean, "RUNFILES_DIR": str(tree)}) == str(tree)
+        # The command resolves its argument from the adjacent runfiles tree or manifest.
+        result = launch(exe("no_export_" + mode), env=clean)
+        assert result.endswith("config.txt None None"), result
+        if shutil.which("node"):
+            assert launch(exe("node_" + mode), env=clean) == "--no-deprecation true"
+    if os.name != "nt":
+        # Some coreutils builds reject /bin/echo under a different name.
+        relative = tree / "relative"
+        relative.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        relative.chmod(0o755)
+        probe = tree / "tést"
+        probe.write_text("""#!/bin/sh
+printf '<%s>' "$INHERITED" "$@"
+""")
+        probe.chmod(0o755)
+        for name, embedded in [("zero", []), ("one", [""]), ("many", ["one", "", "three words"])]:
+            for tail in ([], ["", "end"]):
+                actual = launch(exe("direct_" + name), *tail, cwd=tree, env={"INHERITED": "yes"})
+                assert actual == "".join("<" + s + ">" for s in ["yes", *embedded, *tail]), actual
+        for d, message in [("embedded", "right"), ("inherited", "wrong")]:
+            folder = tree / d
+            folder.mkdir()
+            tool = folder / "test-executable"
+            tool.write_text("#!/bin/sh\necho " + message + "\n")
+            tool.chmod(0o755)
+        for mode in ("source", "prebuilt"):
+            assert launch(exe("cwd_" + mode), cwd=tree, env=clean) == "relative"
+            assert launch(exe("search_" + mode), cwd=tree, env={**clean, "PATH": str(tree / "inherited")}) == "right"
+print("All launcher modes, legacy rule declarations and helper interfaces passed")
