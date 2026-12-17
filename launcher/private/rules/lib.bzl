@@ -19,10 +19,15 @@ def _get_template(ctx, *, cfg = "target", template_exec_group = None, template_f
     toolchain_dict = ctx.toolchains if template_exec_group == None else ctx.exec_groups[template_exec_group].toolchains
     if cfg == "target":
         toolchain = toolchain_dict[_TEMPLATE_TOOLCHAIN_TYPE]
-    elif template_exec_group != None and _TEMPLATE_EXEC_TOOLCHAIN_TYPE not in toolchain_dict:
-        toolchain = compiler_for(ctx, cfg, template_exec_group).template
     elif cfg == "exec":
-        toolchain = toolchain_dict[_TEMPLATE_EXEC_TOOLCHAIN_TYPE]
+        # Automatic execution groups can resolve the template toolchain on
+        # a different CPU. Use the same platform as the source build unless
+        # a named group explicitly selects its own template toolchain.
+        named_template = template_exec_group != None and _TEMPLATE_EXEC_TOOLCHAIN_TYPE in toolchain_dict
+        if named_template or not hasattr(ctx.attr, "_hl_headers"):
+            toolchain = toolchain_dict[_TEMPLATE_EXEC_TOOLCHAIN_TYPE]
+        else:
+            toolchain = compiler_for(ctx, cfg, template_exec_group).template
     else:
         fail("Invalid cfg '%s': must be 'target' or 'exec'" % cfg)
     if not toolchain:

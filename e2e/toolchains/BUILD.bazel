@@ -1,6 +1,6 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load(":fixtures.bzl", "adopted", "arm_group", "default_group", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "manifest_test", "mixed", "plain_group")
+load(":fixtures.bzl", "adopted", "arm_group", "default_group", "exec_tool", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "manifest_test", "mixed", "plain_group")
 
 cc_binary(
     name = "instrumented_child",
@@ -131,6 +131,33 @@ platform(
         "@platforms//os:linux",
     ],
 )
+
+platform(
+    name = "arm64_templates",
+    allowed_toolchain_types = ["@hermetic_launcher//launcher:template_exec_toolchain_type"],
+    check_toolchain_types = True,
+    parents = [":linux_arm64"],
+)
+
+platform(
+    name = "linux_riscv64",
+    constraint_values = [
+        "@platforms//cpu:riscv64",
+        "@platforms//os:linux",
+    ],
+)
+
+[
+    exec_tool(
+        name = "exec_tool_" + mode,
+        mode = mode,
+        tags = ["manual"],
+    )
+    for mode in [
+        "auto",
+        "prebuilt",
+    ]
+]
 
 [
     launcher_binary(

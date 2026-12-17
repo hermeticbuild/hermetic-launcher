@@ -129,6 +129,27 @@ host_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:x86
 arm_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:aarch64"]))
 default_group = _group_rule(None)
 
+def _exec_tool_impl(ctx):
+    tool = ctx.actions.declare_file(ctx.label.name + ".launcher")
+    output = ctx.actions.declare_file(ctx.label.name + ".txt")
+    launcher.command("/usr/bin/touch").compile(ctx, output_file = tool, cfg = "exec", build_mode = ctx.attr.mode)
+    ctx.actions.run(
+        executable = tool,
+        arguments = [output.path],
+        outputs = [output],
+        toolchain = None,
+        mnemonic = "UseLauncher",
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+exec_tool = rule(
+    implementation = _exec_tool_impl,
+    attrs = dict(_req.attrs, mode = attr.string()),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+    exec_groups = _req.exec_groups,
+)
+
 def _manifest_test_impl(ctx):
     child = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(

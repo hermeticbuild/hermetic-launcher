@@ -36,6 +36,31 @@ def launch(path, *args, cwd=None, env=None):
     return subprocess.check_output([path, *args], text=True, cwd=cwd, env=env, timeout=20).strip()
 
 
+def check_exec_fallback():
+    # Automatic groups can select a different platform for the template
+    # toolchain than for the action that actually runs the launcher.
+    targets = ["//:exec_tool_auto", "//:exec_tool_prebuilt"]
+    groups = "--incompatible_auto_exec_groups"
+    arm = "--extra_execution_platforms=//:arm64_templates"
+    actions = json.loads(bazel("aquery", groups, arm, "--output=jsonproto", " + ".join(targets)))["actions"]
+    workers = {a["targetId"]: a["executionPlatform"] for a in actions if a["mnemonic"] == "UseLauncher"}
+    stubs = {a["targetId"]: a["arguments"] for a in actions if a["mnemonic"] == "LauncherFinalize"}
+    assert len(workers) == 2 and workers.keys() == stubs.keys(), actions
+    for target, worker in workers.items():
+        # Bazel 8 can select ARM64 for both groups. Bazel 9 uses the host
+        # for the default group and ARM64 for the template toolchain.
+        cpu = "aarch64" if worker.endswith("//:arm64_templates") else "x86_64"
+        args = stubs[target]
+        assert args[args.index("--template") + 1].endswith(f"/runfiles-stub-{cpu}-linux"), (worker, args)
+    if all(worker.endswith("//host:host") for worker in workers.values()):
+        bazel("build", groups, arm, *targets)
+
+    # The host has a prebuilt, but the default execution platform does not.
+    for target in targets:
+        result = bazel("aquery", groups, "--extra_execution_platforms=//:linux_riscv64", target, success=False)
+        assert "no compatible launcher template" in result, result
+
+
 def check_fallback():
     bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:legacy", "//:adopted",
           "//:external_entrypoint", "//:plain_auto", "//:plain_prebuilt")
@@ -46,6 +71,8 @@ def check_fallback():
     assert exe("echo_auto").read_bytes() == exe("echo_prebuilt").read_bytes()
     if os.name != "nt":
         assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
+    if sys.platform == "linux" and os.uname().machine == "x86_64":
+        check_exec_fallback()
 
 
 out = Path("bazel-bin")

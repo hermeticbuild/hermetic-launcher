@@ -234,17 +234,19 @@ my_rule = rule(
 )
 ```
 
-Pass custom execution groups to `launcher.rule_requirements(exec_groups = ...)`
-and use `cfg = "exec"` with `template_exec_group` to select the launcher’s
-execution platform. A plain `exec_group()` supports all three modes. The
-compiler, linker and optional strip tool run on the platform Bazel selects
+With these declarations, `cfg = "exec"` builds the launcher for the rule’s
+default execution group in all three modes. For a named group, pass it to
+`launcher.rule_requirements(exec_groups = ...)` and set `template_exec_group`
+to its name. A plain `exec_group()` supports all three modes. An explicit
+template toolchain in a named group takes precedence for prebuilt launchers.
+The default `cfg = "target"` builds for the target platform.
+
+The compiler, linker and optional strip tool run on the platform Bazel selects
 for the compiler. For cross-compilation that platform must be available
 through the default group, a declared group or the optional host group.
 Remote builds can use workers with a different architecture from the machine
-running Bazel, even when no local worker is available. An explicit template
-execution toolchain in the group takes precedence over the template
-selected for the group's platform. The default `cfg = "target"` builds for the target.
-A source build uses this declaration even if a template was supplied.
+running Bazel, even when no local worker is available. Source builds ignore
+any supplied template.
 
 Use `launcher.command("node")` in place of `launcher.entrypoint(file)` for
 direct executables. In the functional API, pass `command = "node"` and omit
