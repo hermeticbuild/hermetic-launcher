@@ -228,9 +228,9 @@ struct Runfiles {
     }
 #endif
     Str current = key;
-    // Check the matched link, since a cycle can grow the unmatched
-    // suffix on each pass. Revisiting a link with less work is valid
-    // (for example, self/self/file where self points to ".").
+    // A repeated link is a cycle only while its suffix is untouched.
+    // A longer match can consume that suffix and redirect us back to
+    // the same directory with a different child (bin/cc -> bin/compiler).
     Str checkpoint = nullptr;
     usize remaining = 0, period = 1, steps = 0;
     for (;;) {
@@ -248,13 +248,18 @@ struct Runfiles {
              key);
 #endif
       usize tail = len(current + match);
-      if (record == checkpoint && tail >= remaining)
+      if (tail < remaining)
+        checkpoint = nullptr;
+      if (record == checkpoint)
         break;
       if (++steps == period) {
-        checkpoint = record;
-        remaining = tail;
+        checkpoint = nullptr;
         steps = 0;
         period *= 2;
+      }
+      if (!checkpoint) {
+        checkpoint = record;
+        remaining = tail;
       }
       // The target already includes the suffix. Resolve it relative
       // to the link's parent, not the requested child's parent.
