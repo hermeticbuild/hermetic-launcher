@@ -1,6 +1,5 @@
 """Compile a single specialized translation unit using the consumer's toolchain."""
 
-load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
@@ -9,6 +8,7 @@ _COMPILER_LABEL = Label("//launcher/private/rules:compiler")
 _COMPILER = provider(fields = ["cc", "os", "template", "platform", "worker"])
 _WORKER = provider(fields = ["platform"])
 _HOST_GROUP = "hl_compiler_host"
+_HOST_WORKER_TYPE = Label("//launcher/private/rules:host_worker_type")
 _TEMPLATE = Label("//launcher:template_toolchain_type")
 _OS = ["linux", "osx", "windows"]
 _CPU = ["x86_64", "aarch64", "armv7", "aarch32", "s390x", "riscv64"]
@@ -40,7 +40,7 @@ def _compiler(ctx):
     return cc, os
 
 def _worker_impl(ctx):
-    return [_WORKER(platform = ctx.fragments.platform.platform)]
+    return [platform_common.ToolchainInfo(), _WORKER(platform = ctx.fragments.platform.platform)]
 
 compiler_worker = rule(
     implementation = _worker_impl,
@@ -96,18 +96,22 @@ def requirements(launcher_toolchains, exec_groups, public = False):
                 cfg = config.exec(exec_group = group) if group else "exec",
             )
 
-    # A cross-compiler may need the host even when the rule and all its
-    # declared groups are constrained to another architecture.
+    # A cross-compiler can run on the host even if the parent requires
+    # another architecture. Prefer a host match, but allow remote-only
+    # builds. compiler_for checks the actual worker before using the group.
     if _HOST_GROUP in exec_groups:
         fail("Reserved launcher execution group: " + _HOST_GROUP)
     attrs["_hl_host"] = attr.label(
         default = Label("//launcher/private/rules:compiler_worker"),
         cfg = config.exec(exec_group = _HOST_GROUP),
     )
+    host_group = exec_group(toolchains = [
+        config_common.toolchain_type(_HOST_WORKER_TYPE, mandatory = False),
+    ])
     return struct(
         attrs = attrs,
         fragments = ["cpp"],
-        exec_groups = dict(exec_groups, **{_HOST_GROUP: exec_group(exec_compatible_with = HOST_CONSTRAINTS)}),
+        exec_groups = dict(exec_groups, **{_HOST_GROUP: host_group}),
         toolchains = [
             config_common.toolchain_type(t, mandatory = False)
             for t in launcher_toolchains
