@@ -56,6 +56,10 @@ Set `build_mode` on `launcher_binary`, `launcher.compile_stub` or a builder’s
 Once Bazel selects a compiler, errors from configuration, compilation or linking
 stop the build. A broken toolchain repository can also fail before rule analysis.
 
+`launcher_binary` and custom rules using `launcher.rule_requirements()` declare
+an optional C++ toolchain. Bazel checks for it during analysis in all modes.
+In `prebuilt` mode the launcher never invokes the compiler.
+
 Bazel chooses the minimal template when the executable and embedded arguments
 fit in **10 entries of at most 256 bytes each**, after location expansion.
 `PATH` lookup, embedded environment variables, templates and larger arguments
@@ -65,6 +69,31 @@ minimal template reserves no space for unused arguments. Source builds
 embed only the supplied bytes and compile only the required features. They
 have no placeholders and no finalizer action. Both paths respect the operating
 system, compiler and file format limits without further argument caps.
+
+### Linux hosts without GCC
+
+On Linux hosts without a local compiler, disable the
+[`rules_cc` default toolchain](https://github.com/bazelbuild/rules_cc#default-autoconfigured-toolchain)
+for these rules, including in `prebuilt` mode. Legacy custom rules that
+declare only the launcher toolchains need no such setting.
+
+```bash
+bazel build --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1 //:my_launcher
+```
+
+For repeated use, add a named configuration to `.bazelrc` and pass
+`--config=no_local_cc` to `bazel build`.
+
+```bazelrc
+build:no_local_cc --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+```
+
+Without this setting, `rules_cc` can register a toolchain and then fail to
+configure it with `Cannot find gcc or CC` before the launcher rule runs.
+The setting disables detection for the entire invocation. Explicitly
+registered C++ toolchains remain available. If none is compatible, `auto`
+uses a prebuilt and `source` fails. The order of dependencies in
+`MODULE.bazel` does not need to change.
 
 ### Direct commands, templates and environment values
 
