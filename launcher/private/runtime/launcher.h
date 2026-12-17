@@ -1,10 +1,12 @@
 // The generated translation unit selects features and supplies payload().
 // Layout: flags, typed NUL-terminated arguments, zero, name/value pairs, zero.
 // A template is a sequence of typed literal and runfile pieces ending in zero.
+// Only environment values may prefix the type with '<' (prepend) or '>' (append).
 #pragma once
 #include "base.h"
 
 #ifdef _WIN32
+static constexpr char pathSeparator = ';';
 // GetEnvironmentStringsW supplies a sorted block. Preserve its order when
 // inserting names, including the hidden drive entries that start with '='.
 static int compareKey(Str entry, Str name) {
@@ -19,6 +21,7 @@ static bool keyMatch(Str entry, Str name) {
   return compareKey(entry, name) == 0;
 }
 #else
+static constexpr char pathSeparator = ':';
 static bool keyMatch(Str entry, Str name) {
   return prefix(entry, name) && entry[len(name)] == '=';
 }
@@ -62,6 +65,30 @@ static Str value(Arena &a, Runfiles &rf, Str &cur, Str *identity = nullptr) {
 #endif
   return s;
 }
+#if HL_ENV_EXTEND
+static Str extendedValue(Arena &a, Runfiles &rf, Str &cur, Str inherited) {
+  bool prepend = *cur++ == '<';
+#if HL_LOOKUP
+  // An empty runfile name would resolve to the runfiles directory.
+  if (*cur == 'r' && !cur[1]) {
+    cur += 2;
+    return inherited ? inherited : "";
+  }
+#endif
+  Str embedded = value(a, rf, cur);
+  if (!inherited || !*inherited)
+    return embedded;
+  if (!*embedded)
+    return inherited;
+  Str first = prepend ? embedded : inherited;
+  Str last = prepend ? inherited : embedded;
+  // Copy the first terminator too, then replace it with the separator.
+  usize n = len(first);
+  char *joined = a.join(first, last, n + 1);
+  joined[n] = pathSeparator;
+  return joined;
+}
+#endif
 struct Environment {
   Arena &a;
   Str *entries;
@@ -180,8 +207,14 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
 #endif
 #if HL_ENV
     while (*cur) {
-      Str key = readText(cur);
-      e.set(key, value(a, rf, cur));
+      Str key = readText(cur), val;
+#if HL_ENV_EXTEND
+      if (*cur == '<' || *cur == '>')
+        val = extendedValue(a, rf, cur, envValue(p.env, key));
+      else
+#endif
+        val = value(a, rf, cur);
+      e.set(key, val);
     }
 #endif
     env = e.entries;
@@ -193,8 +226,8 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
     if (!path)
       fail("PATH is unset: ", program);
     for (;;) {
+      Str end = endOf(path, pathSeparator);
 #ifdef _WIN32
-      Str end = endOf(path, ';');
       Str file = a.join(path, a.cat("\\", program), end - path);
       if (path == end)
         file = a.cat(".\\", program);
@@ -208,7 +241,6 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
         break;
       }
 #else
-      Str end = endOf(path, ':');
       Str file =
           path == end ? program : a.join(path, a.cat("/", program), end - path);
       int error = execute(file, args, env);
