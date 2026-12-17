@@ -17,15 +17,24 @@ with tempfile.TemporaryDirectory() as tmp:
         'local_path_override(module_name="hermetic_launcher",path="launcher")\n')
     # Bazel must not traverse the nested dependency from this test package.
     (root / '.bazelignore').write_text('launcher\n')
+    for filename in ('first.txt', 'second.txt'):
+        (root / filename).touch()
     cases = {
         'overlap': ('embedded_args=["s"],transformed_args=[1],templated_args=[1]', 'both transformed and templated'),
         'key': ('transformed_env=["BAD"]', 'unknown embedded environment'),
         'index': ('templated_args=[4]', 'outside the embedded arguments'),
         'missing': ('embedded_args=["invalid"],templated_args=[1]', 'requires a $(rlocationpath'),
+        'plural_env': ('data=[":pair"],embedded_env={"KEY":"$(rlocationpaths :pair)"},'
+                       'transformed_env=["KEY"]', 'must expand to one file'),
+        'plural_prefix': ('data=[":pair"],embedded_args=["prefix=$(rlocationpaths :pair)"]',
+                          'must expand to one file'),
+        'plural_template': ('data=[":pair"],embedded_args=["$(rlocationpaths :pair)"],'
+                            'templated_args=[1]', 'requires singular'),
         'auto': ('', 'intentional compiler failure'),
     }
     (root / 'BUILD.bazel').write_text(
-        'load("@hermetic_launcher//launcher:launcher_binary.bzl","launcher_binary")\n' +
+        'load("@hermetic_launcher//launcher:launcher_binary.bzl","launcher_binary")\n'
+        'filegroup(name="pair",srcs=["first.txt","second.txt"])\n' +
         '\n'.join(f'launcher_binary(name="{key}", command="/bin/true", {args})'
                   for key, (args, _) in cases.items()))
     (module / 'launcher/private/runtime/launcher.h').write_text('#error intentional compiler failure\n')

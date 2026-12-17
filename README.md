@@ -114,6 +114,15 @@ so one argument can keep a raw logical path while another resolves a template. E
 `$(rlocationpath ...)` in a template resolves separately and the result
 stays one argument or value. No shell evaluates the pieces.
 
+A standalone `$(rlocationpaths :files)` argument produces one argument per
+file. Bazel preserves spaces and apostrophes in each path. Marking the
+original index transforms every file in that list. Indices for the following
+arguments still refer to their positions in `embedded_args`. Standalone
+`$(locations ...)`, `$(execpaths ...)` and `$(rootpaths ...)` also expand into
+separate arguments. For a single environment value or an argument containing
+several paths, use a template with individual `$(rlocationpath ...)`
+placeholders and your chosen separator.
+
 `export_runfiles_env` defaults to `auto`. Existing label-based calls export
 runfiles variables. Direct commands export them only when lookup or `data`
 requires runfiles. `always` requests export. `never` leaves the inherited

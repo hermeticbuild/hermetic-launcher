@@ -82,10 +82,10 @@ for name in ["rich_auto", "echo_source", "adopted", "plain_auto"]:
         assert not any(x in actions for x in ("-lstdc++ ", "-lc ", "-lpthread ", "-lm "))
     if opt.compiler:
         assert opt.compiler in actions, actions
-for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many"]:
+for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many", "many_paths"]:
     actions = graph(name)
     assert "LauncherFinalize" in actions and "LauncherCompile" not in actions, actions
-    assert ("runfiles-stub-large-" in actions) == (name in ("long", "many"))
+    assert ("runfiles-stub-large-" in actions) == (name in ("long", "many", "many_paths"))
 
 clean = {k: v for k, v in os.environ.items() if k not in
          ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES")}
@@ -113,6 +113,9 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
             args, whole, pair = json.loads(launch(exe("spaces_" + mode), env=env))
             assert args == [logical, f"'literal'={spaced},{spaced}", "'unchanged'"], args
             assert (whole, pair) == (str(spaced), "file=" + str(spaced)), (whole, pair)
+            files = json.loads(launch(exe("plural_" + mode), "end", env=env))
+            assert files == [str(path), str(spaced), str(spaced), "_main/config.txt", logical,
+                             "tail=" + str(spaced), "end"], files
             extra = ["", 'a"b', "x y\\", "☃"] * 64
             args, config, text, raw, directory = json.loads(launch(exe("rich_" + mode), *extra, env=env))
             assert args == [f"--files={path},{path}", "é" * 129] + ["entry"] * 32 + [str(path)] + extra
