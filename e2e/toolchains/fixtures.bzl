@@ -128,3 +128,25 @@ plain_group = _group_rule(exec_group())
 host_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:x86_64"]))
 arm_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:aarch64"]))
 default_group = _group_rule(None)
+
+def _manifest_test_impl(ctx):
+    child = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        child,
+        """#!/bin/sh
+test -f "$RUNFILES_MANIFEST_FILE" && test -z "$RUNFILES_DIR" && test -z "$JAVA_RUNFILES"
+""",
+        is_executable = True,
+    )
+    output = ctx.actions.declare_file(ctx.label.name)
+    launcher.entrypoint(child).compile(ctx, output_file = output, build_mode = ctx.attr.mode)
+    return [DefaultInfo(executable = output, runfiles = ctx.runfiles(files = [child]))]
+
+manifest_test = rule(
+    test = True,
+    implementation = _manifest_test_impl,
+    attrs = dict(_req.attrs, mode = attr.string()),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+    exec_groups = _req.exec_groups,
+)

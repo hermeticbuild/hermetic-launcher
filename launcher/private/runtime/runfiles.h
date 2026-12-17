@@ -80,14 +80,15 @@ struct Runfiles {
     closeFile(h);
     return ok;
   }
-  bool select(Arena &a, Str d, Str m, bool local) {
+  bool select(Arena &a, Str d, Str m, bool local, Str manifestOnly = nullptr) {
 #ifndef _WIN32
-    // With --enable_runfiles=no Bazel leaves MANIFEST and an empty
-    // workspace directory, without even the _repo_mapping link. An
-    // explicit RUNFILES_DIR still takes precedence on Unix.
+    // Bazel's local test runner can set RUNFILES_DIR even when it
+    // materializes only the manifest. For adjacent runfiles we can
+    // recognize the empty tree by the missing _repo_mapping link.
     bool tree = directory(a, d);
-    if (tree && (!local || !exists(joinPath(a, d, "MANIFEST")) ||
-                 exists(joinPath(a, d, "_repo_mapping")))) {
+    if (tree && !(manifestOnly && manifestOnly[0] == '1' && !manifestOnly[1]) &&
+        (!local || !exists(joinPath(a, d, "MANIFEST")) ||
+         exists(joinPath(a, d, "_repo_mapping")))) {
       dir = d;
       return true;
     }
@@ -119,7 +120,8 @@ struct Runfiles {
   void discover(Process &p) {
     Arena &a = p.mem;
     if (select(a, envValue(p.env, "RUNFILES_DIR"),
-               envValue(p.env, "RUNFILES_MANIFEST_FILE"), false))
+               envValue(p.env, "RUNFILES_MANIFEST_FILE"), false,
+               envValue(p.env, "RUNFILES_MANIFEST_ONLY")))
       return;
     Str file = p.exe ? p.exe : p.argv[0];
 #ifndef _WIN32

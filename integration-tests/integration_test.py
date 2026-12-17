@@ -29,7 +29,7 @@ FINALIZER = FILES / ("finalize-stub-" + TARGET)
 PYTHON = str(Path(sys.executable).resolve())
 REPORT = "import json,os,sys;print(json.dumps([sys.argv[1:],os.getcwd(),os.getenv('RUNFILES_DIR'),os.getenv('RUNFILES_MANIFEST_FILE'),os.getenv('JAVA_RUNFILES')]))"
 CLEAN = {k: v for k, v in os.environ.items()
-         if k not in ("RUNFILES_DIR", "JAVA_RUNFILES", "RUNFILES_MANIFEST_FILE")}
+         if k not in ("RUNFILES_DIR", "JAVA_RUNFILES", "RUNFILES_MANIFEST_FILE", "RUNFILES_MANIFEST_ONLY")}
 
 
 def invoke(*args, **kwargs):
@@ -161,6 +161,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.child(), manifest if WIN else directory)
         self.assertEqual(self.child(RUNFILES_DIR=str(self.tree)), directory)
         self.assertEqual(self.child(RUNFILES_MANIFEST_FILE=str(self.manifest)), manifest)
+        both = {"RUNFILES_DIR": str(self.tree), "RUNFILES_MANIFEST_FILE": str(self.manifest)}
+        self.assertEqual(self.child(**both, RUNFILES_MANIFEST_ONLY="1"), manifest)
+        self.assertEqual(self.child(**both, RUNFILES_MANIFEST_ONLY="0"), manifest if WIN else directory)
+        self.assertEqual(self.child(RUNFILES_MANIFEST_ONLY="1", RUNFILES_DIR=str(self.tree),
+                                    RUNFILES_MANIFEST_FILE=str(self.root / "missing")), directory)
         self.assertEqual(self.child(RUNFILES_DIR=str(self.manifest), JAVA_RUNFILES="stale",
                                     RUNFILES_MANIFEST_FILE=str(self.manifest)), manifest)
 
