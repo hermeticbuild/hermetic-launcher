@@ -29,9 +29,8 @@ static bool directory(Arena &a, Str d) {
 }
 
 // Resolve a relative symlink within the logical tree without escaping its root.
-static Str relativeKey(Arena &a, Str key, Str target) {
-  char *out = a.get(add(add(len(key), len(target)), 2));
-  usize pos = len(key);
+static Str relativeKey(Arena &a, Str key, usize pos, Str target) {
+  char *out = a.get(add(add(pos, len(target)), 2));
   memcpy(out, key, pos);
   while (pos && out[pos - 1] != '/')
     --pos;
@@ -83,7 +82,12 @@ struct Runfiles {
   }
   bool select(Arena &a, Str d, Str m, bool local) {
 #ifndef _WIN32
-    if (directory(a, d)) {
+    // With --enable_runfiles=no Bazel leaves MANIFEST and an empty
+    // workspace directory, without even the _repo_mapping link. An
+    // explicit RUNFILES_DIR still takes precedence on Unix.
+    bool tree = directory(a, d);
+    if (tree && (!local || !exists(joinPath(a, d, "MANIFEST")) ||
+                 exists(joinPath(a, d, "_repo_mapping")))) {
       dir = d;
       return true;
     }
@@ -104,11 +108,12 @@ struct Runfiles {
       return true;
     }
 #ifdef _WIN32
-    if (directory(a, d)) {
+    bool tree = directory(a, d);
+#endif
+    if (tree) {
       dir = d;
       return true;
     }
-#endif
     return false;
   }
   void discover(Process &p) {
@@ -162,12 +167,12 @@ struct Runfiles {
     }
     return c;
   }
-  Str lookup(Arena &a, Str key) {
+  Str lookup(Arena &a, Str key, usize &match, Str &record) {
     // A mapping need not end in a newline or have a readable byte after it.
     // Keep the longest TreeArtifact prefix and allocate only the winning path.
     Str limit = contents + size, value = nullptr, stop = nullptr;
     bool escaped = false;
-    usize match = 0;
+    match = 0;
     for (Str p = contents; p < limit;) {
       Str end = p;
       while (end < limit && *end != '\n')
@@ -197,6 +202,7 @@ struct Runfiles {
     }
     if (!value)
       return nullptr;
+    record = value;
     usize tail = len(key + match) + 1;
     char *out = a.get(add(stop - value, tail)), *dest = out;
     while (value < stop)
@@ -222,12 +228,15 @@ struct Runfiles {
     }
 #endif
     Str current = key;
-    // No acyclic chain can have more links than the manifest has bytes.
-    // Detect repeated keys sooner with Brent's cycle algorithm.
-    Str checkpoint = key;
-    usize period = 1, steps = 0;
-    for (usize i = 0; i < size; i++) {
-      Str target = lookup(a, current);
+    // Check the matched link, since a cycle can grow the unmatched
+    // suffix on each pass. Revisiting a link with less work is valid
+    // (for example, self/self/file where self points to ".").
+    Str checkpoint = nullptr;
+    usize remaining = 0, period = 1, steps = 0;
+    for (;;) {
+      usize match;
+      Str record;
+      Str target = lookup(a, current, match, record);
       if (!target)
         return key;
       if (absolute(target))
@@ -238,14 +247,20 @@ struct Runfiles {
              "RUNFILES_DIR or build with runfile links: ",
              key);
 #endif
-      current = relativeKey(a, current, target);
-      if (!current || equal(current, checkpoint))
+      usize tail = len(current + match);
+      if (record == checkpoint && tail >= remaining)
         break;
       if (++steps == period) {
-        checkpoint = current;
+        checkpoint = record;
+        remaining = tail;
         steps = 0;
         period *= 2;
       }
+      // The target already includes the suffix. Resolve it relative
+      // to the link's parent, not the requested child's parent.
+      current = relativeKey(a, current, match, target);
+      if (!current)
+        break;
     }
     fail("invalid runfiles symlink: ", key);
   }
