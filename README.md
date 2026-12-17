@@ -71,7 +71,8 @@ system, compiler and file format limits without further argument caps.
 Use exactly one of `entrypoint` (an executable label) and `command` (a string).
 An absolute path or a path such as `./bin/node` runs directly. Relative paths
 start in the caller’s working directory. A bare name searches the effective
-`PATH` after environment updates. Direct commands depend on the runtime
+`PATH` after environment updates. On POSIX, only a slash distinguishes a
+path from a bare name. Direct commands depend on the runtime
 machine providing the requested executable. On Windows, legacy raw executable
 names in `compile_stub` and positional finalizer calls keep the Windows command
 search, including the implicit `.exe` suffix.

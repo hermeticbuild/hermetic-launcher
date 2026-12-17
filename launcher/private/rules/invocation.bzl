@@ -81,7 +81,7 @@ def _encode(ctx, value, field, transformed, templated, targets, expand):
         value = _expand_locations(ctx, value, targets)
     return ("r" if transformed else "a") + _check(value, field) + _NUL
 
-def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, export_runfiles_env, direct, data, targets, expand):
+def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, export_runfiles_env, direct, search, data, targets, expand):
     """Return the exact payload and the independently selectable runtime features."""
     if not args or not args[0]:
         fail("an executable is required")
@@ -95,7 +95,6 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
     transforms = _indices(transformed_args, len(args), "transformed_args")
     if direct and 0 in transforms:
         fail("a direct command cannot be transformed")
-    search = direct and "/" not in args[0] and "\\" not in args[0] and ":" not in args[0]
     has_templates = bool(templates or templated_env)
     lookup = bool(transforms or transformed_env or has_templates)
     export = export_runfiles_env == "always" or (export_runfiles_env == "auto" and (not direct or lookup or data))

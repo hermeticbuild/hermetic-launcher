@@ -152,6 +152,11 @@ printf '<%s>' "$INHERITED" "$@"
             tool = folder / "test-executable"
             tool.write_text("#!/bin/sh\necho " + message + "\n")
             tool.chmod(0o755)
+        for name, filename in (("colon", "api:tool"), ("backslash", "api\\tool")):
+            shutil.copy(tree / "embedded/test-executable", tree / "embedded" / filename)
+            shutil.copy(tree / "inherited/test-executable", tree / filename)
+            for mode in ("source", "prebuilt", "auto"):
+                assert launch(exe(name + "_" + mode), cwd=tree, env=clean) == "right"
         for mode in ("source", "prebuilt"):
             assert launch(exe("cwd_" + mode), cwd=tree, env=clean) == "relative"
             assert launch(exe("search_" + mode), cwd=tree, env={**clean, "PATH": str(tree / "inherited")}) == "right"

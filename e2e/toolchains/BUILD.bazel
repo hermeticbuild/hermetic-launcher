@@ -254,3 +254,21 @@ literal_adopted(name = "literal_adopted")
         "so",
     ]
 ]
+
+[
+    launcher_binary(
+        name = name + "_" + mode,
+        build_mode = mode,
+        command = command,
+        embedded_env = {"PATH": "./embedded"},
+    )
+    for name, command in [
+        ("colon", "api:tool"),
+        ("backslash", "api\\tool"),
+    ]
+    for mode in [
+        "source",
+        "prebuilt",
+        "auto",
+    ]
+]
