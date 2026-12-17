@@ -340,7 +340,8 @@ write a binary to stdout.
 For Linux ARMv7 use `@platforms//cpu:armv7`. Hosts detected as `armv7l`
 may use `aarch32` and need the same hard-float ABI. AArch64 is separate.
 The C++ compatibility baselines are GCC 8, Clang 7 and Visual Studio 2017
-15.9. The test matrix also exercises current toolchains, Bazel 8 and Bazel 9.
+15.9. CI tests the current Bazel 8 and 9 releases and the Bazel 10 release
+candidate with several C++ toolchains.
 
 The generated launcher has no C++ module map, so its compile action skips
 `layering_check` and `use_module_maps`. Freestanding launchers also skip
