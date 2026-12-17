@@ -70,6 +70,18 @@ if opt.no_compiler:
 
 if sys.platform == "linux" and os.uname().machine == "x86_64":
     if opt.compiler in ("gcc", "clang"):
+        # No execution platform matches the client. Public and custom
+        # launchers must both use the worker's finalizer and ARM64 stub.
+        actions = json.loads(bazel("aquery", "--host_platform=//:linux_arm64", "--platforms=//:linux_arm64",
+                                   "--output=jsonproto", "//:echo_prebuilt + //:echo_auto + //:adopted"))
+        finalizers = [a for a in actions["actions"] if a["mnemonic"] == "LauncherFinalize"]
+        assert len(finalizers) == 3, finalizers
+        for action in finalizers:
+            assert action["executionPlatform"].endswith("//:linux_arm64"), action
+            args = action["arguments"]
+            assert args[0].endswith("/finalize-stub-aarch64-linux"), args
+            assert args[args.index("--template") + 1].endswith("/runfiles-stub-aarch64-linux"), args
+
         # The local runner sets RUNFILES_DIR even with an empty runfiles tree.
         bazel("test", "--enable_runfiles=no", "--strategy=TestRunner=local", "--test_output=errors",
               "//:manifest_auto", "//:manifest_source", "//:manifest_prebuilt")
