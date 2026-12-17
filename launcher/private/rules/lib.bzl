@@ -49,6 +49,21 @@ def _rule_requirements():
     """Merge these fields into rule() to opt into optional compilation."""
     return requirements([_FINALIZER_TOOLCHAIN_TYPE, _TEMPLATE_TOOLCHAIN_TYPE])
 
+def _search_path(ctx, command, template_file):
+    if command == None or "/" in command:
+        return False
+    if "\\" not in command and ":" not in command:
+        return True
+
+    # Both characters are ordinary filename bytes on POSIX.
+    if hasattr(ctx.attr, "_hl_windows"):
+        return not ctx.target_platform_has_constraint(ctx.attr._hl_windows[platform_common.ConstraintValueInfo])
+
+    # Legacy rules lack the constraint attributes. The bundled Windows
+    # templates always have an .exe suffix.
+    stub = _get_template(ctx, template_file = template_file)
+    return not stub.basename.endswith(".exe")
+
 def _compile_stub(
         *,
         ctx,
@@ -81,6 +96,7 @@ def _compile_stub(
         templated_env = templated_env,
         export_runfiles_env = export_runfiles_env,
         direct = command != None,
+        search = _search_path(ctx, command, template_file),
         data = data,
         targets = _targets or data,
         expand = _expand,
