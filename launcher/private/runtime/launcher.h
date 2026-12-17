@@ -198,9 +198,12 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
       Str file = a.join(path, a.cat("\\", program), end - path);
       if (path == end)
         file = a.cat(".\\", program);
-      if (!exists(file))
+      if (!exists(file, false)) {
         file = a.cat(file, ".exe");
-      if (exists(file)) {
+        if (!exists(file, false))
+          file = nullptr;
+      }
+      if (file) {
         program = file;
         break;
       }
@@ -219,7 +222,7 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
   }
 #endif
 #ifdef _WIN32
-  launchWindows(p, program, args, env);
+  launchWindows(p, program, args, env, config[1] == 'a' && !(flags & 4));
 #else
   execOrFail(program, args, env);
 #endif

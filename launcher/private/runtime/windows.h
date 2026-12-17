@@ -41,10 +41,12 @@ static Handle openFile(Str p, bool out) {
   return CreateFileW(filePath(a, p), out ? 0x40000000 : 0x80000000, 7, nullptr,
                      out ? 4 : 3, 0, 0);
 }
-static bool exists(Str p) {
+static bool exists(Str p, bool allowDirectory) {
   Arena a;
   // Opening follows reparse points. A dangling link cannot supply argv[0].
-  Handle h = CreateFileW(filePath(a, p), 0, 7, nullptr, 3, 0x02000000, 0);
+  // FILE_FLAG_BACKUP_SEMANTICS allows opening directories.
+  Handle h = CreateFileW(filePath(a, p), 0, 7, nullptr, 3,
+                         allowDirectory ? 0x02000000 : 0, 0);
   if (h == -1)
     return false;
   CloseHandle(h);
@@ -87,8 +89,35 @@ static void quote(Arena &a, Buffer &out, Str s) {
   }
   out.put(a, '"');
 }
+static Wide application(Arena &a, Str file, bool literal) {
+  // Legacy raw names use Windows command-line lookup, including the
+  // implicit .exe suffix. Resolved runfiles and PATH hits stay explicit.
+  if (literal && !*endOf(file, '/') && !*endOf(file, '\\') &&
+      !*endOf(file, ':'))
+    return nullptr;
+  Wide image = filePath(a, file);
+  // Use the physical image for DLL lookup while keeping logical argv[0].
+  Handle f = CreateFileW(image, 0, 7, nullptr, 3, 0, 0);
+  if (f != -1) {
+    Dword need = GetFinalPathNameByHandleW(f, nullptr, 0, 0);
+    if (need) {
+      auto real = a.get<wchar_t>(need);
+      Dword result = GetFinalPathNameByHandleW(f, real, need, 0);
+      if (result && result < need) {
+        // DLLs with embedded manifests need the prefix from 247 characters.
+        // Keep the usual spelling for short drive paths. Never strip UNC.
+        bool shortDrive = result >= 6 && result <= 4 + 246 && real[0] == '\\' &&
+                          real[1] == '\\' && real[2] == '?' &&
+                          real[3] == '\\' && real[5] == ':';
+        image = shortDrive ? real + 4 : real;
+      }
+    }
+    CloseHandle(f);
+  }
+  return image;
+}
 [[noreturn]] static void launchWindows(Process &p, Str file, Str *args,
-                                       Str *env) {
+                                       Str *env, bool literal) {
   Arena &a = p.mem;
   Buffer head;
   for (usize i = 0; args[i]; i++) {
@@ -126,25 +155,7 @@ static void quote(Arena &a, Buffer &out, Str s) {
   info.output = GetStdHandle(-11);
   info.error = GetStdHandle(-12);
   Child child;
-  Wide image = filePath(a, file);
-  // Use the physical image for DLL lookup while keeping logical argv[0].
-  Handle f = CreateFileW(image, 0, 7, nullptr, 3, 0, 0);
-  if (f != -1) {
-    Dword need = GetFinalPathNameByHandleW(f, nullptr, 0, 0);
-    if (need) {
-      auto real = a.get<wchar_t>(need);
-      Dword result = GetFinalPathNameByHandleW(f, real, need, 0);
-      if (result && result < need) {
-        // DLLs with embedded manifests need the prefix from 247 characters.
-        // Keep the usual spelling for short drive paths. Never strip UNC.
-        bool shortDrive = result >= 6 && result <= 4 + 246 && real[0] == '\\' &&
-                          real[1] == '\\' && real[2] == '?' &&
-                          real[3] == '\\' && real[5] == ':';
-        image = shortDrive ? real + 4 : real;
-      }
-    }
-    CloseHandle(f);
-  }
+  Wide image = application(a, file, literal);
   if (!CreateProcessW(image, cmd, nullptr, nullptr, 1, 0x404, block.data,
                       nullptr, &info, &child))
     fail("CreateProcessW failed: ", file);

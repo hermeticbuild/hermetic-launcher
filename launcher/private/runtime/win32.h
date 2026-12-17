@@ -84,4 +84,4 @@ static Str mapManifest(Handle fd, usize &size) {
   return data;
 }
 static Handle openFile(Str, bool);
-static bool exists(Str);
+static bool exists(Str, bool allowDirectory = true);

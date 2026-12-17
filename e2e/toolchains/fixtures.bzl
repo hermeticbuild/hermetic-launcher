@@ -15,6 +15,7 @@ def _impl(ctx):
     )
     return [DefaultInfo(files = depset([output]))]
 
+_req = launcher.rule_requirements()
 _attrs = {
     "tool": attr.label(allow_single_file = True),
     "standalone": attr.label(allow_single_file = True),
@@ -24,12 +25,34 @@ legacy = rule(
     attrs = _attrs,
     toolchains = [launcher.template_toolchain_type, launcher.finalizer_toolchain_type],
 )
+
+def _literal_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".exe")
+    launcher.compile_stub(
+        ctx = ctx,
+        embedded_args = ["cmd", "/d", "/c", "echo", "legacy"],
+        transformed_args = [],
+        export_runfiles_env = "never",
+        output_file = output,
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+literal_legacy = rule(
+    implementation = _literal_impl,
+    toolchains = [launcher.template_toolchain_type, launcher.finalizer_toolchain_type],
+)
+
+literal_adopted = rule(
+    implementation = _literal_impl,
+    attrs = _req.attrs,
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+)
 finalizer_only = rule(
     implementation = _impl,
     attrs = _attrs,
     toolchains = [launcher.finalizer_toolchain_type],
 )
-_req = launcher.rule_requirements()
 adopted = rule(
     implementation = _impl,
     attrs = dict(_req.attrs, **_attrs),
