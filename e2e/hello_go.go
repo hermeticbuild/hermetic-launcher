@@ -24,7 +24,9 @@ func main() {
 	}
 
 	for _, e := range expected {
-		out, err := exec.Command(e.path).Output()
+		cmd := exec.Command(e.path)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to run %s: %v\n", e.path, err)
 			os.Exit(1)

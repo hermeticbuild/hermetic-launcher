@@ -1,0 +1,4 @@
+# rules_python 2.x needs a runfiles tree for the Windows Python executable.
+startup --windows_enable_symlinks
+common --enable_platform_specific_config
+common:windows --enable_runfiles

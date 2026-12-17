@@ -8,7 +8,7 @@ from verify import verify
 
 verify(Path('launcher/private/prebuilt/bin'))
 paths = [Path(p) for p in ('MODULE.bazel', 'LICENSE', 'BUILD.bazel', 'README.md', '.bazelignore')]
-for directory in ['launcher', 'e2e', 'patches']:
+for directory in ['launcher', 'e2e']:
     paths.extend(p for p in Path(directory).rglob('*') if p.is_file() and p.name != "MODULE.bazel.lock" and not p.is_symlink()
                  and not any(x.startswith('bazel-') or x == '__pycache__' for x in p.parts))
 with open(sys.argv[1], 'wb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as gz:

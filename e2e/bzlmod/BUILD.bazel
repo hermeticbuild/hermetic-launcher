@@ -19,6 +19,7 @@ go_binary(
 py_binary(
     name = "hello_py",
     srcs = ["hello_py.py"],
+    legacy_create_init = 0,
 )
 
 sh_binary(
