@@ -26,13 +26,20 @@ def _indices(indices, count, field):
         result[i] = True
     return result
 
+def _file_list(arg):
+    plural = ("$(rlocationpaths ", "$(locations ", "$(execpaths ", "$(rootpaths ")
+    return arg.startswith(plural) and arg.find(")") == len(arg) - 1
+
+def _locations(ctx, expression, targets):
+    # Bazel quotes each file separately. Tokenize only Bazel's expansion,
+    # never the caller's surrounding text or any resulting filename.
+    return ctx.tokenize(ctx.expand_location(expression, targets = targets))
+
 def _location(ctx, expression, targets):
-    # Bazel shell-quotes each path. The launcher passes argv directly, so
-    # undo ShellEscaper for a single expansion, never for user-supplied text.
-    path = ctx.expand_location(expression, targets = targets)
-    if path.startswith("'") and path.endswith("'"):
-        return path[1:-1].replace("'\\''", "'")
-    return path
+    paths = _locations(ctx, expression, targets)
+    if len(paths) != 1:
+        fail(expression + " must expand to one file here. Use a separate argument for a file list.")
+    return paths[0]
 
 def _expand_locations(ctx, value, targets):
     if "$(" not in value:
@@ -42,10 +49,10 @@ def _expand_locations(ctx, value, targets):
     for chunk in chunks[1:]:
         body, close, tail = chunk.partition(")")
         expression = "$(" + body + close
-        if body.startswith(("rlocationpath ", "location ", "execpath ", "rootpath ")):
+        if body.startswith(("rlocationpath ", "rlocationpaths ", "location ", "execpath ", "rootpath ")):
             result.append(_location(ctx, expression, targets))
         else:
-            # Keep Bazel's list representation for plural expressions.
+            # Keep ordinary Bazel expansion for other embedded expressions.
             result.append(ctx.expand_location(expression, targets = targets))
         result.append(tail)
     return "".join(result)
@@ -53,6 +60,8 @@ def _expand_locations(ctx, value, targets):
 def _pieces(ctx, value, targets, field):
     if type(value) == "struct":
         return [("r", to_rlocation_path(p)) if type(p) == "File" else ("a", p) for p in value.pieces]
+    if "$(rlocationpaths " in value:
+        fail(field + " requires singular $(rlocationpath ...) placeholders in templates")
     parts = []
     chunks = value.split("$(rlocationpath ")
     if chunks[0]:
@@ -98,14 +107,20 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
     has_templates = bool(templates or templated_env)
     lookup = bool(transforms or transformed_env or has_templates)
     export = export_runfiles_env == "always" or (export_runfiles_env == "auto" and (not direct or lookup or data))
-    large = bool(search or has_templates or embedded_env or len(args) > 10)
     flags = (1 if lookup else 0) + (2 if export else 0) + (4 if search else 0)
     chunks = [_FLAGS[flags]]
     for i, arg in enumerate(args):
-        encoded = _encode(ctx, arg, "argument " + str(i), i in transforms, i in templates, targets, expand and i > 0)
-        if len(encoded) > 258:
-            large = True
-        chunks.append(encoded)
+        field = "argument " + str(i)
+
+        # Indices refer to the original attributes even when one argument
+        # produces several entries. Size the launcher from the final argv.
+        if expand and i > 0 and i not in templates and _file_list(arg):
+            for path in _locations(ctx, arg, targets):
+                chunks.append(_encode(ctx, path, field, i in transforms, False, targets, False))
+        else:
+            chunks.append(_encode(ctx, arg, field, i in transforms, i in templates, targets, expand and i > 0))
+    argc = len(chunks) - 1
+    large = bool(search or has_templates or embedded_env or argc > 10 or any([len(arg) > 258 for arg in chunks[1:]]))
     chunks.append(_NUL)
     for key in list(transformed_env) + list(templated_env):
         if key not in embedded_env:
@@ -118,10 +133,10 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
     chunks.append(_NUL)
     return struct(
         payload = "".join(chunks),
-        argc = len(args),
+        argc = argc,
         envc = len(embedded_env),
         # Flags byte, program tag, program string, NUL and next tag.
-        arg1_offset = len(chunks[1]) + 2 if len(args) == 2 else None,
+        arg1_offset = len(chunks[1]) + 2 if argc == 2 else None,
         large = large,
         features = {
             "RUNFILES": bool(lookup or export),

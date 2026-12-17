@@ -272,3 +272,49 @@ literal_adopted(name = "literal_adopted")
         "auto",
     ]
 ]
+
+filegroup(
+    name = "pair",
+    srcs = [
+        "config.txt",
+        "owner's data.txt",
+    ],
+)
+
+[
+    launcher_binary(
+        name = "plural_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = [
+            "owner's data.txt",
+            ":pair",
+        ],
+        embedded_args = [
+            "-c",
+            "import json,sys;print(json.dumps(sys.argv[1:]))",
+            "$(rlocationpaths :pair)",
+            "$(rlocationpaths :owner's data.txt)",
+            "$(rlocationpaths :pair)",
+            "tail=$(rlocationpath :owner's data.txt)",
+        ],
+        templated_args = [6],
+        transformed_args = [
+            3,
+            4,
+        ],
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+        "auto",
+    ]
+]
+
+launcher_binary(
+    name = "many_paths",
+    build_mode = "prebuilt",
+    command = "./tool",
+    data = [":pair"],
+    embedded_args = ["$(rlocationpaths :pair)"] * 5,
+)
