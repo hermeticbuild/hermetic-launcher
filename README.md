@@ -251,10 +251,21 @@ any supplied template.
 Use `launcher.command("node")` in place of `launcher.entrypoint(file)` for
 direct executables. In the functional API, pass `command = "node"` and omit
 the executable from `embedded_args`. Indices still count the executable.
-Custom rules can pass `launcher.template("--config=", ctx.file.config)`
-as a marked template, or supply Bazel location expressions with their target
-list in `data`. Pass `File` values or logical runfile strings for whole-path
-environment values. The rule still owns the runfiles in its `DefaultInfo`.
+
+In the builder and `launcher.compile_stub`, **only string templates** marked
+in `templated_args` or `templated_env` expand `$(rlocationpath ...)`. Pass
+the referenced targets in `data`. In a whole transformed argument or
+environment value, the same expression is treated as a literal runfile name.
+
+- For a whole path, use `.runfiles(ctx.file.config)` or pass the `File`
+  as an `embedded_env` value and mark its key in `transformed_env`.
+  You can also put `launcher.to_rlocation_path(file)` in `embedded_args` or
+  `embedded_env` and mark the index or key for whole-path resolution.
+- For a path with a prefix, pass `launcher.template("--config=", ctx.file.config)`
+  and mark its index in `templated_args`. This form resolves the `File`
+  pieces and keeps the string pieces literal.
+
+The custom rule still supplies the runfiles in its `DefaultInfo`.
 See [working custom rules](e2e/toolchains/fixtures.bzl).
 
 ## Standalone use
