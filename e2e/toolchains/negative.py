@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (module / 'BUILD.bazel').touch()
     (root / 'MODULE.bazel').write_text(
         'module(name="errors")\nbazel_dep(name="hermetic_launcher")\n'
+        'bazel_dep(name="platforms",version="1.1.0")\n'
         'local_path_override(module_name="hermetic_launcher",path="launcher")\n')
     # Bazel must not traverse the nested dependency from this test package.
     (root / '.bazelignore').write_text('launcher\n')
@@ -22,6 +23,12 @@ with tempfile.TemporaryDirectory() as tmp:
     cases = {
         'overlap': ('embedded_args=["s"],transformed_args=[1],templated_args=[1]', 'both transformed and templated'),
         'key': ('transformed_env=["BAD"]', 'unknown embedded environment'),
+        'unknown_prepend': ('prepend_env=["BAD"]', 'prepend_env contains unknown embedded environment variable "BAD"'),
+        'unknown_append': ('append_env=["BAD"]', 'append_env contains unknown embedded environment variable "BAD"'),
+        'both': ('embedded_env={"X":"x"},prepend_env=["X"],append_env=["X"]',
+                 '"X" cannot be in both prepend_env and append_env'),
+        'both_windows': ('build_mode="prebuilt",embedded_env={"Path":"x"},prepend_env=["PATH"],append_env=["path"]',
+                         '"path" cannot be in both prepend_env and append_env'),
         'index': ('templated_args=[4]', 'outside the embedded arguments'),
         'missing': ('embedded_args=["invalid"],templated_args=[1]', 'requires a $(rlocationpath'),
         'plural_env': ('data=[":pair"],embedded_env={"KEY":"$(rlocationpaths :pair)"},'
@@ -34,12 +41,14 @@ with tempfile.TemporaryDirectory() as tmp:
     }
     (root / 'BUILD.bazel').write_text(
         'load("@hermetic_launcher//launcher:launcher_binary.bzl","launcher_binary")\n'
+        'platform(name="windows",constraint_values=["@platforms//os:windows","@platforms//cpu:x86_64"])\n'
         'filegroup(name="pair",srcs=["first.txt","second.txt"])\n' +
         '\n'.join(f'launcher_binary(name="{key}", command="/bin/true", {args})'
                   for key, (args, _) in cases.items()))
     (module / 'launcher/private/runtime/launcher.h').write_text('#error intentional compiler failure\n')
     for key, (_, message) in cases.items():
-        result = subprocess.run(['bazel', 'build', '//:' + key], cwd=root, text=True,
+        flags = ['--platforms=//:windows'] if key == 'both_windows' else []
+        result = subprocess.run(['bazel', 'build', *flags, '//:' + key], cwd=root, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if not result.returncode or message not in result.stdout:
             raise AssertionError(result.stdout)
