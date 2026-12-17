@@ -58,6 +58,10 @@ def _rule_requirements(*, exec_groups = {}):
     """Merge these fields into rule() to opt into optional compilation."""
     return requirements([_FINALIZER_TOOLCHAIN_TYPE, _TEMPLATE_TOOLCHAIN_TYPE, _TEMPLATE_EXEC_TOOLCHAIN_TYPE], exec_groups)
 
+def binary_requirements():
+    """The standalone rule only creates a target launcher and has a known mode attribute."""
+    return requirements([_FINALIZER_TOOLCHAIN_TYPE, _TEMPLATE_TOOLCHAIN_TYPE], {}, public = True)
+
 def _search_path(ctx, command, cfg, group, template_file):
     if command == None or "/" in command:
         return False
@@ -121,6 +125,8 @@ def _compile_stub(
                 compile_source(ctx, compiler, spec, output_file)
                 return output_file
             if build_mode == "source":
+                if hasattr(compiler, "missing_worker"):
+                    fail("{} needs an execution group on {} to run the launcher compiler".format(ctx.label, compiler.missing_worker))
                 fail("{} requires a compatible C++ toolchain for the {} launcher platform".format(ctx.label, cfg))
         elif build_mode == "source":
             fail("source mode requires launcher.rule_requirements() in the rule declaration")

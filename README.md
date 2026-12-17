@@ -56,6 +56,10 @@ Set `build_mode` on `launcher_binary`, `launcher.compile_stub` or a builder’s
 Once Bazel selects a compiler, errors from configuration, compilation or linking
 stop the build. A broken toolchain repository can also fail before rule analysis.
 
+`launcher_binary(build_mode = "prebuilt", ...)` skips C++ toolchain resolution.
+Custom rules that opt into compilation can produce both kinds of launcher in
+one target, so Bazel checks for a compiler during analysis.
+
 Bazel chooses the minimal template when the executable and embedded arguments
 fit in **10 entries of at most 256 bytes each**, after location expansion.
 `PATH` lookup, embedded environment variables, templates and larger arguments
@@ -65,6 +69,33 @@ minimal template reserves no space for unused arguments. Source builds
 embed only the supplied bytes and compile only the required features. They
 have no placeholders and no finalizer action. Both paths respect the operating
 system, compiler and file format limits without further argument caps.
+
+### Linux hosts without GCC
+
+On Linux hosts without a local compiler, disable the
+[`rules_cc` default toolchain](https://github.com/bazelbuild/rules_cc#default-autoconfigured-toolchain)
+when using `auto` or a custom rule that declares `launcher.rule_requirements()`.
+This also applies if the custom rule only emits prebuilts. Public
+`launcher_binary(build_mode = "prebuilt", ...)` targets and legacy custom
+rules that declare only the launcher toolchains need no such setting.
+
+```bash
+bazel build --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1 //:my_launcher
+```
+
+For repeated use, add a named configuration to `.bazelrc` and pass
+`--config=no_local_cc` to `bazel build`.
+
+```bazelrc
+build:no_local_cc --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+```
+
+Without this setting, `rules_cc` can register a toolchain and then fail to
+configure it with `Cannot find gcc or CC` before the launcher rule runs.
+The setting disables detection for the entire invocation. Explicitly
+registered C++ toolchains remain available. If none is compatible, `auto`
+uses a prebuilt and `source` fails. The order of dependencies in
+`MODULE.bazel` does not need to change.
 
 ### Direct commands, templates and environment values
 

@@ -1,6 +1,6 @@
 """Public executable rule using the same invocation model as launcher.compile_stub."""
 
-load(":lib.bzl", "launcher")
+load(":lib.bzl", "binary_requirements", "launcher")
 
 def _launcher_binary_impl(ctx):
     entry = ctx.executable.entrypoint
@@ -41,7 +41,7 @@ def _launcher_binary_impl(ctx):
         runfiles = runfiles.merge_all([t[DefaultInfo].default_runfiles for t in targets if t[DefaultInfo].default_runfiles]),
     )]
 
-_req = launcher.rule_requirements()
+_req = binary_requirements()
 
 launcher_binary = rule(
     doc = "Build a native launcher that forwards runtime arguments. Specify exactly one of entrypoint or command.",

@@ -1,5 +1,5 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
-load(":source.bzl", "compiler_worker", "exec_compiler")
+load(":source.bzl", "compiler_worker", "launcher_compiler")
 
 bzl_library(
     name = "launcher_binary_bzl",
@@ -29,7 +29,7 @@ compiler_worker(
     visibility = ["//visibility:public"],
 )
 
-exec_compiler(
-    name = "exec_compiler",
+launcher_compiler(
+    name = "compiler",
     visibility = ["//visibility:public"],
 )

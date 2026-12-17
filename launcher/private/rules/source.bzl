@@ -2,9 +2,10 @@
 
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
-load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_TYPE", "find_cc_toolchain", "use_cc_toolchain")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
+_COMPILER_LABEL = Label("//launcher/private/rules:compiler")
 _COMPILER = provider(fields = ["cc", "os", "template", "platform", "worker"])
 _WORKER = provider(fields = ["platform"])
 _HOST_GROUP = "hl_compiler_host"
@@ -46,9 +47,8 @@ compiler_worker = rule(
     fragments = ["platform"],
 )
 
-def _exec_compiler_impl(ctx):
-    # This dependency targets the group's execution platform. Resolve its
-    # optional template here too, so even a plain exec_group() can fall back.
+def _compiler_impl(ctx):
+    # Resolve the template too so even a plain exec_group() can fall back.
     cc, os = _compiler(ctx)
     return [_COMPILER(
         cc = cc,
@@ -58,8 +58,8 @@ def _exec_compiler_impl(ctx):
         worker = ctx.attr._worker[_WORKER].platform,
     )]
 
-exec_compiler = rule(
-    implementation = _exec_compiler_impl,
+launcher_compiler = rule(
+    implementation = _compiler_impl,
     attrs = dict(
         _constraints(),
         # Resolve the worker and the C++ toolchain in the same group.
@@ -75,16 +75,26 @@ exec_compiler = rule(
 def _compiler_attr(group):
     return "_hl_exec_cc" + ("_" + group if group else "")
 
-def requirements(launcher_toolchains, exec_groups):
+def _public_compiler(build_mode):
+    # Computed defaults also work for select() on build_mode. A forced
+    # prebuilt has no dependency on the C++ toolchain at all.
+    return None if build_mode == "prebuilt" else _COMPILER_LABEL
+
+def requirements(launcher_toolchains, exec_groups, public = False):
     attrs = _constraints()
     attrs["_hl_link_script"] = attr.label(default = Label("//launcher/private/runtime:source.ld"), allow_single_file = True)
     attrs["_hl_headers"] = attr.label(default = Label("//launcher/private/runtime:headers"))
     attrs["_hl_groups"] = attr.string_list(default = list(exec_groups))
-    for group in [None] + list(exec_groups):
-        attrs[_compiler_attr(group)] = attr.label(
-            default = Label("//launcher/private/rules:exec_compiler"),
-            cfg = config.exec(exec_group = group) if group else "exec",
-        )
+    attrs["_hl_target_cc"] = attr.label(default = _public_compiler if public else _COMPILER_LABEL)
+    if public:
+        attrs["_hl_default_worker"] = attr.label(default = Label("//launcher/private/rules:compiler_worker"), cfg = "exec")
+    else:
+        # A single custom rule can request multiple modes and platforms.
+        for group in [None] + list(exec_groups):
+            attrs[_compiler_attr(group)] = attr.label(
+                default = _COMPILER_LABEL,
+                cfg = config.exec(exec_group = group) if group else "exec",
+            )
 
     # A cross-compiler may need the host even when the rule and all its
     # declared groups are constrained to another architecture.
@@ -98,17 +108,14 @@ def requirements(launcher_toolchains, exec_groups):
         attrs = attrs,
         fragments = ["cpp"],
         exec_groups = dict(exec_groups, **{_HOST_GROUP: exec_group(exec_compatible_with = HOST_CONSTRAINTS)}),
-        toolchains = use_cc_toolchain(mandatory = False) + [
+        toolchains = [
             config_common.toolchain_type(t, mandatory = False)
             for t in launcher_toolchains
         ],
     )
 
 def compiler_for(ctx, cfg, group):
-    if cfg == "target":
-        cc, os = _compiler(ctx)
-        return struct(cc = cc, os = os, execution = dict(toolchain = CC_TOOLCHAIN_TYPE))
-    dep = getattr(ctx.attr, _compiler_attr(group), None)
+    dep = ctx.attr._hl_target_cc if cfg == "target" else getattr(ctx.attr, _compiler_attr(group), None)
     if dep == None:
         fail("declare the launcher's execution group through launcher.rule_requirements(exec_groups = ...)")
 
@@ -116,17 +123,22 @@ def compiler_for(ctx, cfg, group):
     # compiler's own resolution determines where to run compile/link/strip.
     # Compare platform labels, since CPU and OS alone can miss constraints.
     compiler = dep[_COMPILER]
-    workers = {g: getattr(ctx.attr, _compiler_attr(g))[_COMPILER].platform for g in [None] + ctx.attr._hl_groups}
+    if hasattr(ctx.attr, "_hl_default_worker"):
+        workers = {None: ctx.attr._hl_default_worker[_WORKER].platform}
+    else:
+        workers = {g: getattr(ctx.attr, _compiler_attr(g))[_COMPILER].platform for g in [None] + ctx.attr._hl_groups}
     workers[_HOST_GROUP] = ctx.attr._hl_host[_WORKER].platform
+
+    # Prefer the requested group when two groups use the same platform.
     for candidate in [group] + list(workers):
-        if workers[candidate] == compiler.worker:
+        if workers.get(candidate) == compiler.worker:
             return struct(
                 cc = compiler.cc,
                 os = compiler.os,
                 template = compiler.template,
                 execution = dict(toolchain = None, exec_group = candidate),
             )
-    return struct(cc = None, os = compiler.os, template = compiler.template)
+    return struct(cc = None, os = compiler.os, template = compiler.template, missing_worker = compiler.worker)
 
 def _source(spec):
     # Starlark strings in Bazel are byte strings. The hash of a single byte
