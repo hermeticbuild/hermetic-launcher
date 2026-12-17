@@ -56,7 +56,14 @@ struct Reader {
     while (ptr != end && *ptr) {
       large = true;
       ++envc;
+      Str name = ptr;
       string();
+      if (*endOf(name, '='))
+        fail("invalid environment key");
+      // At most one operation can precede an environment value. The
+      // ordinary type parser rejects repeated or misplaced operations.
+      if (ptr != end && (*ptr == '<' || *ptr == '>'))
+        ++ptr;
       value(lookup);
     }
     take();
