@@ -159,6 +159,47 @@ variables alone while still resolving marked paths. Lookup uses the original
 environment, then the launcher applies export policy and embedded overrides.
 Embedded data is visible in the executable and build outputs. Keep secrets out.
 
+### Extend inherited environment variables
+
+By default, each key in `embedded_env` replaces the inherited value.
+Use `prepend_env` to put the embedded value first or `append_env` to put
+it last. Both lists default to empty. Each listed key must occur in
+`embedded_env` and may appear in only one list.
+
+```python
+launcher_binary(
+    name = "example",
+    command = "node",
+    embedded_env = {
+        "PATH": "$(rlocationpath :node_bin)",
+        "PYTHONPATH": "extra",
+        "DEBUG": "1",
+    },
+    transformed_env = ["PATH"],
+    prepend_env = ["PATH"],
+    append_env = ["PYTHONPATH"],
+    data = [":node_bin"],
+)
+```
+
+Here `:node_bin` supplies a directory containing `node`. The launcher
+searches that directory before the inherited `PATH`. It adds `extra` after
+the inherited `PYTHONPATH` and sets `DEBUG` to `1`.
+
+The launcher resolves whole runfiles and templates before joining values.
+Raw values stay literal. The separator is `:` on Unix and `;` on Windows,
+even for a cross-compiled launcher. If either side is missing or empty,
+the launcher uses the other side alone. If both are empty, it sets an
+empty value. An empty whole-runfile extension stays empty even when a
+runfiles directory exists. The launcher preserves existing separators, repeated components and
+whitespace. It does no shell or variable expansion. Windows compares
+variable names without regard to ASCII case. Unix names are case-sensitive.
+
+The inherited half always comes from the original process environment,
+including when an embedded key also names a runfiles export. Embedded
+values take precedence over automatic exports. Bare commands use the
+resulting `PATH`.
+
 ### Low-level rule API
 
 For custom rules that need to build launchers programmatically, use `launcher.entrypoint`
@@ -172,7 +213,9 @@ def _impl(ctx):
     (launcher.entrypoint(ctx.executable.tool)
         .runfiles(ctx.file.config)
         .embedded_args("--verbose")
-        .compile(ctx, output_file = exe))
+        .compile(ctx, output_file = exe,
+                 embedded_env = {"PYTHONPATH": "extra"},
+                 append_env = ["PYTHONPATH"]))
     ...
 ```
 
@@ -197,6 +240,7 @@ def _impl(ctx):
         arg = "--verbose", embedded_args = embedded, transformed_args = transformed)
     launcher.compile_stub(
         ctx = ctx, embedded_args = embedded, transformed_args = transformed,
+        embedded_env = {"PYTHONPATH": "extra"}, append_env = ["PYTHONPATH"],
         output_file = exe)
     ...
 ```
@@ -210,13 +254,21 @@ def _impl(ctx):
 | `to_rlocation_path(file)` | Convert a `File` to its rlocation path string. |
 | `compile_stub(ctx, embedded_args, transformed_args, output_file, build_mode, template_file)` | Build the launcher for the target platform. |
 
+Both `.compile()` and `launcher.compile_stub()` accept `prepend_env` and
+`append_env` as keyword arguments. They combine with `transformed_env`
+and `templated_env` in the same way as on `launcher_binary`.
+
 ### Upgrade a custom rule
 
 Existing declarations using `launcher.finalizer_toolchain_type` and
 `launcher.template_toolchain_type`
 keep using prebuilts. Existing consumer calls, mutable lists, output files
 and explicitly supplied `template_file` values still work. A supplied file
-must be from the same release and support the requested features.
+must be from the same release and support the requested features. If you
+pass a `template_file` for a different OS, keep its bundled filename so
+analysis can identify the platform. For renamed files, rules using
+`launcher.rule_requirements()` use the selected launcher platform. Legacy
+rules infer Windows from the `.exe` suffix.
 
 To opt in, merge the requirements into the rule declaration. Existing calls
 then default to `auto`. Choose `source` or `prebuilt` separately for any output.
@@ -396,6 +448,10 @@ environment changes skip runfiles discovery and the general argument
 decoder. With zero or one embedded argument they reuse the startup argument
 vector. Longer prefixes allocate one array of pointers. All three cases
 preserve the caller's environment and forward runtime arguments.
+
+Only the large prebuilt and source builds that extend a variable include
+the join logic. The `replace` and `extend` size fixtures use the same command
+and embedded values. Each extended value adds one byte to the payload.
 
 When the selected C++ toolchain exposes `llvm-strip` as its strip tool,
 Linux builds remove ELF section headers after linking. Program headers and

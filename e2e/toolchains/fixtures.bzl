@@ -26,11 +26,26 @@ legacy = rule(
     toolchains = [launcher.template_toolchain_type, launcher.finalizer_toolchain_type],
 )
 
+def _legacy_env_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name)
+    launcher.command("/usr/bin/printenv").embedded_args("HL_LIB").compile(
+        ctx,
+        output_file = output,
+        embedded_env = {"HL_LIB": "lib"},
+        append_env = ["HL_LIB"],
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+legacy_env = rule(
+    implementation = _legacy_env_impl,
+    toolchains = [launcher.template_toolchain_type, launcher.finalizer_toolchain_type],
+)
+
 def _literal_impl(ctx):
     output = ctx.actions.declare_file(ctx.label.name + ".exe")
     launcher.compile_stub(
         ctx = ctx,
-        embedded_args = ["cmd", "/d", "/c", "echo", "legacy"],
+        embedded_args = ["cmd", "/d", "/c", "echo", ctx.label.name],
         transformed_args = [],
         export_runfiles_env = "never",
         output_file = output,
@@ -53,6 +68,45 @@ finalizer_only = rule(
     attrs = _attrs,
     toolchains = [launcher.finalizer_toolchain_type],
 )
+
+def _explicit_template_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".exe")
+    if ctx.attr.rename:
+        # Existing custom rules may give a Linux template an .exe suffix.
+        renamed = ctx.actions.declare_file(ctx.label.name + ".stub.exe")
+        ctx.actions.symlink(output = renamed, target_file = ctx.file.template)
+        launcher.command("api:tool").compile(
+            ctx,
+            output_file = out,
+            template_file = renamed,
+            build_mode = "prebuilt",
+            embedded_env = {"PATH": "./embedded"},
+        )
+        return [DefaultInfo(files = depset([out]))]
+    launcher.command("./tool").compile(
+        ctx,
+        output_file = out,
+        template_file = ctx.file.template,
+        build_mode = ctx.attr.mode,
+        embedded_env = {"Path": "bin", "PATH": "other"} if ctx.attr.both else {"Path": "bin"},
+        prepend_env = ["PATH"],
+        append_env = ["Path"] if ctx.attr.both else [],
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+explicit_template = rule(
+    implementation = _explicit_template_impl,
+    attrs = dict(
+        _req.attrs,
+        both = attr.bool(),
+        mode = attr.string(),
+        rename = attr.bool(),
+        template = attr.label(allow_single_file = True),
+    ),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+)
+
 adopted = rule(
     implementation = _impl,
     attrs = dict(_req.attrs, **_attrs),
@@ -66,14 +120,17 @@ def _mixed(ctx):
     for mode in ["prebuilt", "source", "auto"]:
         for style in ["builder", "functional"]:
             out = ctx.actions.declare_file(ctx.label.name + "_" + style + "_" + mode + ".exe")
-            args = ["-c", "import os,sys;print(os.environ['CONFIG']);print(sys.argv[1:])"]
+            args = ["-c", "import json,os,sys;print(json.dumps([os.environ['CONFIG'],os.environ['PAIR'],sys.argv[1:]]))"]
             item = launcher.template("--pair=", config, ",", config)
             opts = dict(
                 cfg = "target",
                 build_mode = mode,
                 output_file = out,
-                embedded_env = {"CONFIG": config},
+                embedded_env = {"CONFIG": config, "PAIR": item},
                 transformed_env = ["CONFIG"],
+                templated_env = ["PAIR"],
+                append_env = ["CONFIG"],
+                prepend_env = ["PAIR"],
                 templated_args = [4],
             )
             if style == "builder":
