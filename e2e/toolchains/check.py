@@ -14,8 +14,6 @@ parser.add_argument("--compiler", default="")
 parser.add_argument("--module")
 opt = parser.parse_args()
 flags = ["--override_module=hermetic_launcher=" + opt.module] if opt.module else []
-if opt.no_compiler:
-    flags += ["--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1", "--repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1"]
 
 
 def bazel(command, *args, success=True):
@@ -38,14 +36,35 @@ def launch(path, *args, cwd=None, env=None):
     return subprocess.check_output([path, *args], text=True, cwd=cwd, env=env, timeout=20).strip()
 
 
-out = Path("bazel-bin")
-if opt.no_compiler:
+def check_fallback():
     bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:legacy", "//:adopted",
           "//:external_entrypoint")
     assert "LauncherFinalize" in graph("echo_auto")
     assert "LauncherFinalize" in graph("adopted")
     assert "requires a compatible C++ toolchain" in bazel("build", "//:echo_source", success=False)
     assert exe("echo_auto").read_bytes() == exe("echo_prebuilt").read_bytes()
+    if os.name != "nt":
+        assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
+
+
+out = Path("bazel-bin")
+if opt.no_compiler or opt.compiler == "zig_config":
+    with tempfile.TemporaryDirectory() as empty_path:
+        original_flags = flags
+        if sys.platform == "linux":
+            flags = flags + ["--repo_env=PATH=" + empty_path, "--repo_env=CC="]
+            if opt.no_compiler:
+                # The legacy rule skips C++ resolution even with broken local detection.
+                bazel("build", "//:legacy", "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=0",
+                      "--repo_env=CC=nonexistent-compiler")
+        # Consumers disable rules_cc autodetection on compiler-free hosts.
+        flags = flags + ["--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1", "--repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1"]
+        if opt.no_compiler:
+            check_fallback()
+        else:
+            assert "CppCompile" in graph("echo_auto")
+        flags = original_flags
+if opt.no_compiler:
     print("Compiler-free fallback and forced-mode diagnostic passed")
     raise SystemExit(0)
 
