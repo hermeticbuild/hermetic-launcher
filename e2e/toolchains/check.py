@@ -49,7 +49,17 @@ if opt.no_compiler:
     print("Compiler-free fallback and forced-mode diagnostic passed")
     raise SystemExit(0)
 
+if sys.platform == "linux" and os.uname().machine == "x86_64":
+    if opt.compiler in ("gcc", "clang"):
+        diagnostic = bazel("build", "//:auto_output.so", "--repo_env=BAZEL_LINKOPTS=extra.a",
+                           success=False)
+        assert "unexpected runtime input in freestanding launcher link: extra.a" in diagnostic, diagnostic
+
 bazel("build", "//...")
+if sys.platform == "linux":
+    for mode in ("source", "auto"):
+        for suffix in ("a", "o", "so"):
+            assert launch(exe(f"{mode}_output.{suffix}"), "ok") == "ok"
 if sys.platform == "darwin":
     for mode in ("source", "prebuilt"):
         for case in ("echo", "rich"):

@@ -237,3 +237,20 @@ platform(
 literal_legacy(name = "literal_legacy")
 
 literal_adopted(name = "literal_adopted")
+
+[
+    launcher_binary(
+        name = mode + "_output." + suffix,
+        build_mode = mode,
+        command = "/bin/echo",
+    )
+    for mode in [
+        "source",
+        "auto",
+    ]
+    for suffix in [
+        "a",
+        "o",
+        "so",
+    ]
+]
