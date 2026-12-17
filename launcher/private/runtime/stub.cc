@@ -5,6 +5,7 @@
 #define HL_SEARCH HL_LARGE
 #define HL_TEMPLATES HL_LARGE
 #define HL_ENV HL_LARGE
+#define HL_ENV_EXTEND HL_LARGE
 
 #include "base.h"
 

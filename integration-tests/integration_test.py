@@ -472,6 +472,62 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(self.output.read_bytes(), b"untouched")
 
+    def test_extended_environment(self):
+        self.tree.mkdir()
+        config = self.root / "config"
+        code = (b"import json,os;print(json.dumps([os.environ['JAVA_RUNFILES'],"
+                b"os.environ['HL_LONG'],[os.environ['HL_%d'%i] for i in range(200)]]))")
+        # Automatic export sets JAVA_RUNFILES to the tree. Explicit extensions
+        # must still use the original value that the parent passed in.
+        config.write_bytes(b"\x02a" + PYTHON.encode() + b"\0a-c\0a" + code +
+                           b"\0\0JAVA_RUNFILES\0<aextra\0HL_LONG\0>a" + b"x" * 8192 + b"\0" +
+                           b"".join(b"HL_%d\0<a%d\0" % (i, i) for i in range(200)) + b"\0")
+        invoke(FINALIZER, "-t", FILES / ("runfiles-stub-large-" + TARGET),
+               "--config", config, "-o", self.output)
+        inherited = {"HL_%d" % i: "" for i in range(199)}
+        values = self.child(JAVA_RUNFILES="original", HL_LONG="first", HL_199="last", **inherited)
+        self.assertEqual(values, ["extra" + os.pathsep + "original", "first" + os.pathsep + "x" * 8192,
+                                  [str(i) for i in range(199)] + ["199" + os.pathsep + "last"]])
+
+    def test_empty_extended_runfile(self):
+        self.tree.mkdir()
+        self.manifest.write_text("file unused\n")
+        config = self.root / "config"
+        code = b"import json,os;print(json.dumps([os.environ['PATH'],os.environ['HL_VAR']]))"
+        config.write_bytes(b"\x01a" + PYTHON.encode() + b"\0a-c\0a" + code +
+                           b"\0\0PATH\0<r\0HL_VAR\0>r\0\0")
+        invoke(FINALIZER, "-t", FILES / ("runfiles-stub-large-" + TARGET),
+               "--config", config, "-o", self.output)
+        for env in ({"RUNFILES_DIR": str(self.tree)}, {"RUNFILES_MANIFEST_FILE": str(self.manifest)}):
+            self.assertEqual(self.child(PATH="bin", HL_VAR="lib", **env), ["bin", "lib"])
+
+    def test_environment_operation_encoding(self):
+        config = self.root / "config"
+        self.output.write_bytes(b"untouched")
+        base = b"\0aprogram\0\0"
+        for payload, message in [
+            (base + b"X\0<", b"truncated"),
+            (base + b"X\0<>avalue\0\0", b"invalid value type"),
+            (base + b"X\0>zvalue\0\0", b"invalid value type"),
+            (base + b"X\0<rfile\0\0", b"inconsistent configuration"),
+            (base + b"X\0>t<rfile\0\0\0", b"invalid template piece"),
+            (base + b"X=Y\0<avalue\0\0", b"invalid environment key"),
+            (b"\0aprogram\0>aarg\0\0\0", b"invalid value type"),
+        ]:
+            config.write_bytes(payload)
+            result = subprocess.run([FINALIZER, "-t", FILES / ("runfiles-stub-large-" + TARGET),
+                                     "--config", config, "-o", self.output], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(self.output.read_bytes(), b"untouched")
+
+        config.write_bytes(base + b"X\0<avalue\0\0")
+        result = subprocess.run([FINALIZER, "-t", FILES / ("runfiles-stub-" + TARGET),
+                                 "--config", config, "-o", self.output], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"requires the larger stub", result.stderr)
+        self.assertEqual(self.output.read_bytes(), b"untouched")
+
     def test_all_images(self):
         stubs = list(FILES.glob("runfiles-stub-*"))
         self.assertEqual(len(stubs), 16)
