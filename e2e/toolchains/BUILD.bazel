@@ -1,5 +1,18 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "literal_adopted", "literal_legacy", "manifest_test", "mixed")
+
+cc_binary(
+    name = "instrumented_child",
+    srcs = ["child.cc"],
+    tags = ["manual"],
+)
+
+launcher_binary(
+    name = "instrumented_wrapper",
+    entrypoint = ":instrumented_child",
+    tags = ["manual"],
+)
 
 legacy(
     name = "legacy",

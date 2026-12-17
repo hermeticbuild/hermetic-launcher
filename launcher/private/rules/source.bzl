@@ -125,11 +125,23 @@ def _elf_strip_tool(features):
 def compile_source(ctx, compiler, spec, output):
     """Generate and link the requested output directly, without a template."""
     cc = compiler.cc
+
+    # The generated translation unit has no module map. Freestanding
+    # launchers also omit the runtimes that sanitizer features require.
+    unsupported = ctx.disabled_features + [
+        "coverage",
+        "fdo_instrument",
+        "thin_lto",
+        "layering_check",
+        "use_module_maps",
+    ]
+    if compiler.os:
+        unsupported += ["asan", "hwasan", "lsan", "msan", "tsan", "ubsan"]
     features = cc_common.configure_features(
         ctx = ctx,
         cc_toolchain = cc,
         requested_features = ctx.features,
-        unsupported_features = ctx.disabled_features + ["coverage", "fdo_instrument", "thin_lto"],
+        unsupported_features = unsupported,
     )
     src = ctx.actions.declare_file(output.basename + ".launcher.cc", sibling = output)
     ctx.actions.write(src, _source(spec))
