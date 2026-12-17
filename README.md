@@ -322,6 +322,11 @@ may use `aarch32` and need the same hard-float ABI. AArch64 is separate.
 The C++ compatibility baselines are GCC 8, Clang 7 and Visual Studio 2017
 15.9. The test matrix also exercises current toolchains, Bazel 8 and Bazel 9.
 
+The generated launcher has no C++ module map, so its compile action skips
+`layering_check` and `use_module_maps`. Freestanding launchers also skip
+sanitizer features that need a runtime library. The wrapped program keeps
+its own build features, including sanitizer instrumentation.
+
 ## Additional source targets
 
 The public rule and custom rules that declare `launcher.rule_requirements()`
