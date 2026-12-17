@@ -1,5 +1,5 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
-load(":fixtures.bzl", "adopted", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "mixed", "plain_group")
+load(":fixtures.bzl", "adopted", "arm_group", "default_group", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "mixed", "plain_group")
 
 legacy(
     name = "legacy",
@@ -263,6 +263,31 @@ host_group(
     mode = "source",
     tags = ["manual"],
 )
+
+[
+    arm_group(
+        name = "arm_named_" + mode,
+        mode = mode,
+        tags = ["manual"],
+    )
+    for mode in [
+        "source",
+        "auto",
+    ]
+]
+
+[
+    default_group(
+        name = "arm_default_" + mode,
+        exec_compatible_with = ["@platforms//cpu:aarch64"],
+        mode = mode,
+        tags = ["manual"],
+    )
+    for mode in [
+        "source",
+        "auto",
+    ]
+]
 
 [
     launcher_binary(

@@ -1,10 +1,13 @@
 """Compile a single specialized translation unit using the consumer's toolchain."""
 
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_TYPE", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
-_COMPILER = provider(fields = ["cc", "os", "template"])
+_COMPILER = provider(fields = ["cc", "os", "template", "platform", "worker"])
+_WORKER = provider(fields = ["platform"])
+_HOST_GROUP = "hl_compiler_host"
 _TEMPLATE = Label("//launcher:template_toolchain_type")
 _OS = ["linux", "osx", "windows"]
 _CPU = ["x86_64", "aarch64", "armv7", "aarch32", "s390x", "riscv64"]
@@ -22,7 +25,7 @@ def _platform(ctx, values):
             return value
     return None
 
-def _compiler(ctx, template = None):
+def _compiler(ctx):
     os = _platform(ctx, _OS)
     cpu = _platform(ctx, _CPU)
     cc = find_cc_toolchain(ctx, mandatory = False)
@@ -33,35 +36,68 @@ def _compiler(ctx, template = None):
         cc = None
     elif os == "osx" and cpu not in ["x86_64", "aarch64"]:
         os = None
-    return _COMPILER(cc = cc, os = os, template = template)
+    return cc, os
+
+def _worker_impl(ctx):
+    return [_WORKER(platform = ctx.fragments.platform.platform)]
+
+compiler_worker = rule(
+    implementation = _worker_impl,
+    fragments = ["platform"],
+)
 
 def _exec_compiler_impl(ctx):
     # This dependency targets the group's execution platform. Resolve its
     # optional template here too, so even a plain exec_group() can fall back.
-    return [_compiler(ctx, ctx.toolchains[_TEMPLATE])]
+    cc, os = _compiler(ctx)
+    return [_COMPILER(
+        cc = cc,
+        os = os,
+        template = ctx.toolchains[_TEMPLATE],
+        platform = ctx.fragments.platform.platform,
+        worker = ctx.attr._worker[_WORKER].platform,
+    )]
 
 exec_compiler = rule(
     implementation = _exec_compiler_impl,
-    attrs = _constraints(),
-    fragments = ["cpp"],
+    attrs = dict(
+        _constraints(),
+        # Resolve the worker and the C++ toolchain in the same group.
+        _use_auto_exec_groups = attr.bool(default = False),
+        _worker = attr.label(default = Label("//launcher/private/rules:compiler_worker"), cfg = "exec"),
+    ),
+    fragments = ["cpp", "platform"],
     toolchains = use_cc_toolchain(mandatory = False) + [
         config_common.toolchain_type(_TEMPLATE, mandatory = False),
     ],
 )
 
+def _compiler_attr(group):
+    return "_hl_exec_cc" + ("_" + group if group else "")
+
 def requirements(launcher_toolchains, exec_groups):
     attrs = _constraints()
     attrs["_hl_link_script"] = attr.label(default = Label("//launcher/private/runtime:source.ld"), allow_single_file = True)
     attrs["_hl_headers"] = attr.label(default = Label("//launcher/private/runtime:headers"))
+    attrs["_hl_groups"] = attr.string_list(default = list(exec_groups))
     for group in [None] + list(exec_groups):
-        attrs["_hl_exec_cc" + ("_" + group if group else "")] = attr.label(
+        attrs[_compiler_attr(group)] = attr.label(
             default = Label("//launcher/private/rules:exec_compiler"),
             cfg = config.exec(exec_group = group) if group else "exec",
         )
+
+    # A cross-compiler may need the host even when the rule and all its
+    # declared groups are constrained to another architecture.
+    if _HOST_GROUP in exec_groups:
+        fail("Reserved launcher execution group: " + _HOST_GROUP)
+    attrs["_hl_host"] = attr.label(
+        default = Label("//launcher/private/rules:compiler_worker"),
+        cfg = config.exec(exec_group = _HOST_GROUP),
+    )
     return struct(
         attrs = attrs,
         fragments = ["cpp"],
-        exec_groups = exec_groups,
+        exec_groups = dict(exec_groups, **{_HOST_GROUP: exec_group(exec_compatible_with = HOST_CONSTRAINTS)}),
         toolchains = use_cc_toolchain(mandatory = False) + [
             config_common.toolchain_type(t, mandatory = False)
             for t in launcher_toolchains
@@ -70,11 +106,27 @@ def requirements(launcher_toolchains, exec_groups):
 
 def compiler_for(ctx, cfg, group):
     if cfg == "target":
-        return _compiler(ctx)
-    dep = getattr(ctx.attr, "_hl_exec_cc" + ("_" + group if group else ""), None)
+        cc, os = _compiler(ctx)
+        return struct(cc = cc, os = os, execution = dict(toolchain = CC_TOOLCHAIN_TYPE))
+    dep = getattr(ctx.attr, _compiler_attr(group), None)
     if dep == None:
         fail("declare the launcher's execution group through launcher.rule_requirements(exec_groups = ...)")
-    return dep[_COMPILER]
+
+    # The requested group determines where the launcher will run. The
+    # compiler's own resolution determines where to run compile/link/strip.
+    # Compare platform labels, since CPU and OS alone can miss constraints.
+    compiler = dep[_COMPILER]
+    workers = {g: getattr(ctx.attr, _compiler_attr(g))[_COMPILER].platform for g in [None] + ctx.attr._hl_groups}
+    workers[_HOST_GROUP] = ctx.attr._hl_host[_WORKER].platform
+    for candidate in [group] + list(workers):
+        if workers[candidate] == compiler.worker:
+            return struct(
+                cc = compiler.cc,
+                os = compiler.os,
+                template = compiler.template,
+                execution = dict(toolchain = None, exec_group = candidate),
+            )
+    return struct(cc = None, os = compiler.os, template = compiler.template)
 
 def _source(spec):
     # Starlark strings in Bazel are byte strings. The hash of a single byte
@@ -141,12 +193,10 @@ def _elf_strip_tool(features):
             return tool
     return None
 
-def compile_source(ctx, compiler, spec, output, cfg, group):
+def compile_source(ctx, compiler, spec, output):
     """Generate and link the requested output directly, without a template."""
 
-    # The parent's C++ toolchain schedules target builds only. An exec
-    # launcher uses the compiler from the group's exec transition.
-    execution = dict(toolchain = CC_TOOLCHAIN_TYPE) if cfg == "target" else dict(toolchain = None, exec_group = group)
+    execution = compiler.execution
     cc = compiler.cc
     features = cc_common.configure_features(
         ctx = ctx,

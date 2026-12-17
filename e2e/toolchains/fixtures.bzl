@@ -109,13 +109,13 @@ def _group_impl(ctx):
         ctx,
         output_file = output,
         cfg = "exec",
-        template_exec_group = "tools",
+        template_exec_group = "tools" if "tools" in ctx.exec_groups else None,
         build_mode = ctx.attr.mode,
     )
     return [DefaultInfo(files = depset([output]))]
 
 def _group_rule(group):
-    req = launcher.rule_requirements(exec_groups = {"tools": group})
+    req = launcher.rule_requirements(exec_groups = {"tools": group} if group else {})
     return rule(
         implementation = _group_impl,
         attrs = dict(req.attrs, mode = attr.string()),
@@ -126,3 +126,5 @@ def _group_rule(group):
 
 plain_group = _group_rule(exec_group())
 host_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:x86_64"]))
+arm_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:aarch64"]))
+default_group = _group_rule(None)

@@ -55,15 +55,27 @@ if sys.platform == "linux" and os.uname().machine == "x86_64":
         diagnostic = bazel("build", "//:auto_output.so", "--repo_env=BAZEL_LINKOPTS=extra.a",
                            success=False)
         assert "unexpected runtime input in freestanding launcher link: extra.a" in diagnostic, diagnostic
+    arm_worker = "--extra_execution_platforms=//:linux_arm64"
+
+    def check_worker(target, *options):
+        actions = json.loads(bazel("aquery", target, "--output=jsonproto", arm_worker, *options))["actions"]
+        platforms = {a["mnemonic"]: a["executionPlatform"] for a in actions}
+        assert {"LauncherCompile", "LauncherLink"} <= platforms.keys(), platforms
+        for action, platform in platforms.items():
+            if action in ("LauncherCompile", "LauncherLink", "LauncherStrip"):
+                assert platform.endswith("//host:host"), platforms
+
     # The parent can run on ARM64. The named group requires the host.
-    actions = json.loads(bazel("aquery", "//:native_exec", "--output=jsonproto",
-                               "--platforms=//:linux_arm64",
-                               "--extra_execution_platforms=//:linux_arm64"))["actions"]
-    platforms = {a["mnemonic"]: a["executionPlatform"] for a in actions}
-    assert {"LauncherCompile", "LauncherLink"} <= platforms.keys(), platforms
-    for action, platform in platforms.items():
-        if action in ("LauncherCompile", "LauncherLink", "LauncherStrip"):
-            assert platform.endswith("//host:host"), platforms
+    check_worker("//:native_exec", "--platforms=//:linux_arm64")
+    if opt.compiler == "zig_config":
+        # An x86-64 compiler builds tools for an ARM64 execution group.
+        targets = [f"//:arm_{group}_{mode}" for group in ("named", "default") for mode in ("auto", "source")]
+        for target in targets:
+            check_worker(target)
+        bazel("build", arm_worker, *targets)
+        for target in targets:
+            header = (out / (target[3:] + ".exe")).read_bytes()[:20]
+            assert header.startswith(b"\x7fELF") and header[18:20] == b"\xb7\x00", (target, header)
 
 bazel("build", "//...")
 if sys.platform == "linux":

@@ -118,7 +118,7 @@ def _compile_stub(
         if hasattr(ctx.attr, "_hl_headers"):
             compiler = compiler_for(ctx, cfg, template_exec_group)
             if compiler.cc != None:
-                compile_source(ctx, compiler, spec, output_file, cfg, template_exec_group)
+                compile_source(ctx, compiler, spec, output_file)
                 return output_file
             if build_mode == "source":
                 fail("{} requires a compatible C++ toolchain for the {} launcher platform".format(ctx.label, cfg))
