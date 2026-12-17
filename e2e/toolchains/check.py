@@ -20,10 +20,10 @@ if opt.no_compiler:
 
 def bazel(command, *args, success=True):
     r = subprocess.run([os.environ.get("BAZEL", "bazel"), command, *flags, *args],
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                       capture_output=True, text=True)
     if (r.returncode == 0) != success:
-        raise RuntimeError(r.stdout)
-    return r.stdout
+        raise RuntimeError(r.stdout + r.stderr)
+    return r.stdout if success else r.stdout + r.stderr
 
 
 def graph(target):
@@ -41,7 +41,8 @@ def launch(path, *args, cwd=None, env=None):
 out = Path("bazel-bin")
 if opt.no_compiler:
     bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:legacy", "//:adopted",
-          "//:external_entrypoint")
+          "//:external_entrypoint", "//:plain_auto", "//:plain_prebuilt")
+    assert (out / "plain_auto.exe").read_bytes() == (out / "plain_prebuilt.exe").read_bytes()
     assert "LauncherFinalize" in graph("echo_auto")
     assert "LauncherFinalize" in graph("adopted")
     assert "requires a compatible C++ toolchain" in bazel("build", "//:echo_source", success=False)
@@ -49,12 +50,23 @@ if opt.no_compiler:
     print("Compiler-free fallback and forced-mode diagnostic passed")
     raise SystemExit(0)
 
+if sys.platform == "linux" and os.uname().machine == "x86_64":
+    # The parent can run on ARM64. The named group requires the host.
+    actions = json.loads(bazel("aquery", "//:native_exec", "--output=jsonproto",
+                               "--platforms=//:linux_arm64",
+                               "--extra_execution_platforms=//:linux_arm64"))["actions"]
+    platforms = {a["mnemonic"]: a["executionPlatform"] for a in actions}
+    assert {"LauncherCompile", "LauncherLink"} <= platforms.keys(), platforms
+    for action, platform in platforms.items():
+        if action in ("LauncherCompile", "LauncherLink", "LauncherStrip"):
+            assert platform.endswith("//host:host"), platforms
+
 bazel("build", "//...")
 if sys.platform == "darwin":
     for mode in ("source", "prebuilt"):
         for case in ("echo", "rich"):
             subprocess.run(["codesign", "--verify", "--strict", exe(case + "_" + mode)], check=True)
-for name in ["rich_auto", "echo_source", "adopted"]:
+for name in ["rich_auto", "echo_source", "adopted", "plain_auto"]:
     actions = graph(name)
     assert "LauncherCompile" in actions and "LauncherLink" in actions, actions
     assert "LauncherFinalize" not in actions

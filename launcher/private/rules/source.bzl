@@ -4,7 +4,8 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_TYPE", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
-_COMPILER = provider(fields = ["cc", "os"])
+_COMPILER = provider(fields = ["cc", "os", "template"])
+_TEMPLATE = Label("//launcher:template_toolchain_type")
 _OS = ["linux", "osx", "windows"]
 _CPU = ["x86_64", "aarch64", "armv7", "aarch32", "s390x", "riscv64"]
 
@@ -21,7 +22,7 @@ def _platform(ctx, values):
             return value
     return None
 
-def _compiler(ctx):
+def _compiler(ctx, template = None):
     os = _platform(ctx, _OS)
     cpu = _platform(ctx, _CPU)
     cc = find_cc_toolchain(ctx, mandatory = False)
@@ -32,16 +33,20 @@ def _compiler(ctx):
         cc = None
     elif os == "osx" and cpu not in ["x86_64", "aarch64"]:
         os = None
-    return _COMPILER(cc = cc, os = os)
+    return _COMPILER(cc = cc, os = os, template = template)
 
 def _exec_compiler_impl(ctx):
-    return [_compiler(ctx)]
+    # This dependency targets the group's execution platform. Resolve its
+    # optional template here too, so even a plain exec_group() can fall back.
+    return [_compiler(ctx, ctx.toolchains[_TEMPLATE])]
 
 exec_compiler = rule(
     implementation = _exec_compiler_impl,
     attrs = _constraints(),
     fragments = ["cpp"],
-    toolchains = use_cc_toolchain(mandatory = False),
+    toolchains = use_cc_toolchain(mandatory = False) + [
+        config_common.toolchain_type(_TEMPLATE, mandatory = False),
+    ],
 )
 
 def requirements(launcher_toolchains, exec_groups):
@@ -90,7 +95,7 @@ def _source(spec):
     ])
     return "\n".join(lines)
 
-def _action(ctx, cc, features, action, variables, inputs, output, extra):
+def _action(ctx, cc, features, action, variables, inputs, output, extra, execution):
     args = cc_common.get_memory_inefficient_command_line(
         feature_configuration = features,
         action_name = action,
@@ -119,8 +124,8 @@ def _action(ctx, cc, features, action, variables, inputs, output, extra):
         inputs = depset(inputs, transitive = [cc.all_files]),
         arguments = args + extra,
         outputs = [output],
-        toolchain = CC_TOOLCHAIN_TYPE,
         mnemonic = "LauncherCompile" if action == ACTION_NAMES.cpp_compile else "LauncherLink",
+        **execution
     )
 
 def _elf_strip_tool(features):
@@ -132,8 +137,12 @@ def _elf_strip_tool(features):
             return tool
     return None
 
-def compile_source(ctx, compiler, spec, output):
+def compile_source(ctx, compiler, spec, output, cfg, group):
     """Generate and link the requested output directly, without a template."""
+
+    # The parent's C++ toolchain schedules target builds only. An exec
+    # launcher uses the compiler from the group's exec transition.
+    execution = dict(toolchain = CC_TOOLCHAIN_TYPE) if cfg == "target" else dict(toolchain = None, exec_group = group)
     cc = compiler.cc
     features = cc_common.configure_features(
         ctx = ctx,
@@ -176,7 +185,7 @@ def compile_source(ctx, compiler, spec, output):
         output_file = obj.path,
         user_compile_flags = copts,
     )
-    _action(ctx, cc, features, ACTION_NAMES.cpp_compile, compile_vars, headers + [src], obj, [])
+    _action(ctx, cc, features, ACTION_NAMES.cpp_compile, compile_vars, headers + [src], obj, [], execution)
     strip = _elf_strip_tool(features) if compiler.os == "linux" else None
     linked = ctx.actions.declare_file(output.basename + ".launcher.elf", sibling = output) if strip else output
     link_vars = cc_common.create_link_variables(
@@ -187,13 +196,13 @@ def compile_source(ctx, compiler, spec, output):
         is_linking_dynamic_library = False,
         user_link_flags = [],
     )
-    _action(ctx, cc, features, ACTION_NAMES.cpp_link_executable, link_vars, link_inputs, linked, [obj.path] + link)
+    _action(ctx, cc, features, ACTION_NAMES.cpp_link_executable, link_vars, link_inputs, linked, [obj.path] + link, execution)
     if strip:
         ctx.actions.run(
             executable = strip,
             arguments = ["--strip-sections", linked.path, "-o", output.path],
             inputs = depset([linked], transitive = [cc.all_files]),
             outputs = [output],
-            toolchain = CC_TOOLCHAIN_TYPE,
             mnemonic = "LauncherStrip",
+            **execution
         )

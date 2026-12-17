@@ -102,3 +102,27 @@ mixed = rule(
     fragments = _mixed_req.fragments,
     exec_groups = _mixed_req.exec_groups,
 )
+
+def _group_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".exe")
+    launcher.command("/bin/echo").compile(
+        ctx,
+        output_file = output,
+        cfg = "exec",
+        template_exec_group = "tools",
+        build_mode = ctx.attr.mode,
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+def _group_rule(group):
+    req = launcher.rule_requirements(exec_groups = {"tools": group})
+    return rule(
+        implementation = _group_impl,
+        attrs = dict(req.attrs, mode = attr.string()),
+        toolchains = req.toolchains,
+        fragments = req.fragments,
+        exec_groups = req.exec_groups,
+    )
+
+plain_group = _group_rule(exec_group())
+host_group = _group_rule(exec_group(exec_compatible_with = ["@platforms//cpu:x86_64"]))

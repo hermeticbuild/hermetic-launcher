@@ -19,6 +19,8 @@ def _get_template(ctx, *, cfg = "target", template_exec_group = None, template_f
     toolchain_dict = ctx.toolchains if template_exec_group == None else ctx.exec_groups[template_exec_group].toolchains
     if cfg == "target":
         toolchain = toolchain_dict[_TEMPLATE_TOOLCHAIN_TYPE]
+    elif template_exec_group != None and _TEMPLATE_EXEC_TOOLCHAIN_TYPE not in toolchain_dict:
+        toolchain = compiler_for(ctx, cfg, template_exec_group).template
     elif cfg == "exec":
         toolchain = toolchain_dict[_TEMPLATE_EXEC_TOOLCHAIN_TYPE]
     else:
@@ -97,7 +99,7 @@ def _compile_stub(
         if hasattr(ctx.attr, "_hl_headers"):
             compiler = compiler_for(ctx, cfg, template_exec_group)
             if compiler.cc != None:
-                compile_source(ctx, compiler, spec, output_file)
+                compile_source(ctx, compiler, spec, output_file, cfg, template_exec_group)
                 return output_file
             if build_mode == "source":
                 fail("{} requires a compatible C++ toolchain for the {} launcher platform".format(ctx.label, cfg))

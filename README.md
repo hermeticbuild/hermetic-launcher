@@ -195,7 +195,10 @@ my_rule = rule(
 
 Pass custom execution groups to `launcher.rule_requirements(exec_groups = ...)`
 and use `cfg = "exec"` with `template_exec_group` to select the launcher’s
-execution platform. The default `cfg = "target"` builds for the target.
+execution platform. A plain `exec_group()` supports all three modes. The
+compiler, linker and optional strip tool run in that group. An explicit
+template execution toolchain in the group takes precedence over the template
+selected for the group's platform. The default `cfg = "target"` builds for the target.
 A source build uses this declaration even if a template was supplied.
 
 Use `launcher.command("node")` in place of `launcher.entrypoint(file)` for

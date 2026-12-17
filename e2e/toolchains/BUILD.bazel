@@ -1,5 +1,5 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
-load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "literal_adopted", "literal_legacy", "mixed")
+load(":fixtures.bzl", "adopted", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "mixed", "plain_group")
 
 legacy(
     name = "legacy",
@@ -244,3 +244,22 @@ platform(
 literal_legacy(name = "literal_legacy")
 
 literal_adopted(name = "literal_adopted")
+
+[
+    plain_group(
+        name = "plain_" + mode,
+        mode = mode,
+    )
+    for mode in [
+        "source",
+        "prebuilt",
+        "auto",
+    ]
+]
+
+# Only queried on x86-64 Linux hosts with two execution platforms.
+host_group(
+    name = "native_exec",
+    mode = "source",
+    tags = ["manual"],
+)
