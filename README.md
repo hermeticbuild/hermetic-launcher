@@ -72,7 +72,9 @@ Use exactly one of `entrypoint` (an executable label) and `command` (a string).
 An absolute path or a path such as `./bin/node` runs directly. Relative paths
 start in the caller’s working directory. A bare name searches the effective
 `PATH` after environment updates. Direct commands depend on the runtime
-machine providing the requested executable.
+machine providing the requested executable. On Windows, legacy raw executable
+names in `compile_stub` and positional finalizer calls keep the Windows command
+search, including the implicit `.exe` suffix.
 
 ```python
 launcher_binary(
@@ -251,7 +253,8 @@ When resolution or export is needed, the launcher checks two sources in order.
 
 Valid environment-provided sources take precedence over adjacent sources. When both
 sources exist at the same precedence, the runfiles directory wins on platforms that
-materialize the runfiles tree (Linux, macOS). On Windows the tree is not materialized
+materialize the runfiles tree (Linux, macOS). With `--enable_runfiles=no`, the
+adjacent manifest takes precedence over Bazel's empty tree. On Windows the tree is not materialized
 by default and the directory is sparse, so the manifest wins there. Every argument
 marked `--transform` resolves only through the selected source (manifest lookup or
 directory join; tree-artifact prefixes supported), and only that source is exported to

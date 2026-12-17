@@ -1,5 +1,5 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
-load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "mixed")
+load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "literal_adopted", "literal_legacy", "mixed")
 
 legacy(
     name = "legacy",
@@ -137,7 +137,10 @@ platform(
         name = "search_" + mode,
         build_mode = mode,
         command = "test-executable",
-        embedded_env = {"PATH": "./embedded"},
+        embedded_env = select({
+            "@platforms//os:windows": {"PATH": "./first;./embedded"},
+            "//conditions:default": {"PATH": "./embedded"},
+        }),
     )
     for mode in [
         "source",
@@ -237,3 +240,7 @@ platform(
         "@platforms//os:wasi",
     ],
 )
+
+literal_legacy(name = "literal_legacy")
+
+literal_adopted(name = "literal_adopted")

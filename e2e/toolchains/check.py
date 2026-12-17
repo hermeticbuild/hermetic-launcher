@@ -111,7 +111,19 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
         assert result.endswith("config.txt None None"), result
         if shutil.which("node"):
             assert launch(exe("node_" + mode), env=clean) == "--no-deprecation true"
-    if os.name != "nt":
+    if os.name == "nt":
+        for name in ("literal_legacy", "literal_adopted"):
+            assert launch(exe(name), env=clean) == "legacy"
+        folder = tree / "embedded"
+        folder.mkdir()
+        shutil.copyfile(exe("literal_adopted"), folder / "test-executable.exe")
+        for location in (tree / "first", folder):
+            shadow = location / "test-executable"
+            shadow.mkdir(parents=True)
+            for mode in ("source", "prebuilt"):
+                assert launch(exe("search_" + mode), cwd=tree, env=clean) == "legacy"
+            shadow.rmdir()
+    else:
         # Some coreutils builds reject /bin/echo under a different name.
         relative = tree / "relative"
         relative.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
@@ -148,4 +160,11 @@ printf '<%s>' "$INHERITED" "$@"
             args, whole, pair = json.loads(launch(program, "tail", env={
                 **clean, "PATH": str(tree) + os.pathsep + clean["PATH"]}))
             assert args[-1] == "tail" and whole == str(spaced) and pair == "file=" + whole
+if os.name != "nt":
+    # Bazel creates an adjacent but unpopulated tree in this configuration.
+    modes = ("source", "prebuilt", "auto")
+    bazel("build", "--enable_runfiles=no", *["//:rich_" + mode for mode in modes])
+    for mode in modes:
+        _, config, _, _, directory = json.loads(launch(exe("rich_" + mode), env=clean))
+        assert directory is None and Path(config).samefile("config.txt"), (directory, config)
 print("All launcher modes, legacy rule declarations and helper interfaces passed")

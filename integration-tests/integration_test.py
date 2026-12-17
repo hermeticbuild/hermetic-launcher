@@ -164,6 +164,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.child(RUNFILES_DIR=str(self.manifest), JAVA_RUNFILES="stale",
                                     RUNFILES_MANIFEST_FILE=str(self.manifest)), manifest)
 
+    @unittest.skipIf(WIN, "Unix tree precedence")
+    def test_sparse_and_materialized_trees(self):
+        (self.tree / "_main").mkdir(parents=True)
+        key = "_main/file"
+        destination = self.root / "file"
+        destination.touch()
+        self.manifest.write_text(f"{key} {destination}\n")
+        (self.tree / "MANIFEST").symlink_to(self.manifest)
+        self.patch(PYTHON, "-c", REPORT, key, transforms=[3], export=True)
+        directory = [[str(self.tree / key)], str(self.root), str(self.tree), None, str(self.tree)]
+        self.assertEqual(self.child(), [[str(destination)], str(self.root), None, str(self.manifest), None])
+        self.assertEqual(self.child(RUNFILES_DIR=str(self.tree)), directory)
+        (self.tree / "_repo_mapping").touch()
+        (self.tree / key).symlink_to(destination)
+        self.assertEqual(self.child(), directory)
+
     def test_empty_manifest_and_trailing_separator(self):
         self.tree.mkdir()
         empty = self.root / "empty"
@@ -219,6 +235,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((directory, manifest, java), (None, str(self.manifest), None))
         self.tree.mkdir()
         self.assertEqual(self.child(RUNFILES_MANIFEST_FILE=str(self.manifest))[0], values)
+
+    def test_directory_aliases(self):
+        real = self.root / "physical tree"
+        real.mkdir()
+        (real / "item").touch()
+        self.manifest.write_text(f"repo/real {real.as_posix()}\nrepo/alias real\n"
+                                 "repo/sub/link ../alias\nrepo/self .\n", encoding="utf-8")
+        keys = ["repo/alias", "repo/alias/item", "repo/sub/link/item", "repo/self/self/alias/item"]
+        for large in (False, True):
+            self.patch(PYTHON, "-c", REPORT, *keys, transforms=range(3, 7), large=large)
+            self.assertEqual(self.child()[0], [str(real)] + [str(real / "item")] * 3)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux address-space limit")
+    def test_directory_alias_cycles(self):
+        import resource
+
+        def limit_memory():
+            limit = 32 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+        self.patch("/bin/sh", "-c", 'echo "$1"', "sh", "repo/alias/item", transforms=[4])
+        for target in ("real", "alias", "other", "alias/more"):
+            self.manifest.write_text(f"repo/alias {target}\nrepo/other alias\nrepo/real /resolved\n"
+                                     + "padding /file\n" * 10000)
+            result = subprocess.run([self.output], env=CLEAN, preexec_fn=limit_memory,
+                                    capture_output=True, timeout=5)
+            if target == "real":
+                self.assertEqual((result.returncode, result.stdout), (0, b"/resolved/item\n"))
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"invalid runfiles symlink", result.stdout)
 
     def symlink_file(self, link, target):
         try:
@@ -364,6 +411,21 @@ class ReleaseTests(unittest.TestCase):
         result = subprocess.run([self.output], capture_output=True, env=CLEAN)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"exceeds", result.stdout)
+
+    @unittest.skipUnless(WIN, "Windows command-line lookup")
+    def test_windows_literal_command(self):
+        import ctypes
+
+        # Bazel can omit both COMSPEC and the system directory from PATH.
+        system = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
+        self.assertTrue(0 < size < len(system))
+        for program in ("cmd", "cmd.exe", Path(system.value) / "cmd.exe"):
+            for large in (False, True):
+                self.patch(program, "/d", "/c", "echo", "success&exit", "/b", "23", large=large)
+                child = subprocess.run([self.output], cwd=self.root, env=CLEAN, text=True,
+                                       capture_output=True, timeout=10)
+                self.assertEqual((child.stdout.strip(), child.returncode), ("success", 23))
 
     @unittest.skipUnless(WIN, "Windows job objects")
     def test_child_dies_when_launcher_exits(self):
