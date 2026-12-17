@@ -241,11 +241,15 @@ class ReleaseTests(unittest.TestCase):
         real.mkdir()
         (real / "item").touch()
         self.manifest.write_text(f"repo/real {real.as_posix()}\nrepo/alias real\n"
-                                 "repo/sub/link ../alias\nrepo/self .\n", encoding="utf-8")
-        keys = ["repo/alias", "repo/alias/item", "repo/sub/link/item", "repo/self/self/alias/item"]
+                                 "repo/sub/link ../alias\nrepo/self .\nrepo/bin x64\n"
+                                 "repo/x64/cc ../bin/compiler\nrepo/x64/cxx ../bin/obj\n"
+                                 f"repo/x64/compiler {real.as_posix()}\n"
+                                 f"repo/x64/obj {real.as_posix()}\n", encoding="utf-8")
+        keys = ["repo/alias", "repo/alias/item", "repo/sub/link/item", "repo/self/self/alias/item",
+                "repo/bin/cc/item", "repo/bin/cxx/item"]
         for large in (False, True):
-            self.patch(PYTHON, "-c", REPORT, *keys, transforms=range(3, 7), large=large)
-            self.assertEqual(self.child()[0], [str(real)] + [str(real / "item")] * 3)
+            self.patch(PYTHON, "-c", REPORT, *keys, transforms=range(3, 3 + len(keys)), large=large)
+            self.assertEqual(self.child()[0], [str(real)] + [str(real / "item")] * (len(keys) - 1))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux address-space limit")
     def test_directory_alias_cycles(self):

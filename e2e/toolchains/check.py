@@ -100,7 +100,14 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
     spaced.write_text("runfile with spaces")
     manifest.write_text("_main/config.txt " + str(path) + "\n"
                         " _main/owner's\\sdata.txt " + spaced.as_posix() + "\n", encoding="utf-8")
+    # A directory may be revisited after an alias replaces its child.
+    aliases = tree / "alias.MANIFEST"
+    aliases.write_text("_main other\nother/config.txt ../_main/real-config.txt\n"
+                       f"other/real-config.txt {path.as_posix()}\n", encoding="utf-8")
     for mode in ["source", "prebuilt", "auto"]:
+        _, config, _, _, _ = json.loads(launch(exe("rich_" + mode), env={
+            **clean, "RUNFILES_MANIFEST_FILE": str(aliases)}))
+        assert config == str(path), config
         # Use Bazel's actual manifest too, including its path escaping.
         generated = Path(str(exe("spaces_" + mode)) + ".runfiles_manifest")
         args, whole, pair = json.loads(launch(exe("spaces_" + mode), env={
