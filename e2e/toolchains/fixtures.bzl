@@ -96,3 +96,24 @@ mixed = rule(
     toolchains = _req.toolchains,
     fragments = _req.fragments,
 )
+
+def _manifest_test_impl(ctx):
+    child = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        child,
+        """#!/bin/sh
+test -f "$RUNFILES_MANIFEST_FILE" && test -z "$RUNFILES_DIR" && test -z "$JAVA_RUNFILES"
+""",
+        is_executable = True,
+    )
+    output = ctx.actions.declare_file(ctx.label.name)
+    launcher.entrypoint(child).compile(ctx, output_file = output, build_mode = ctx.attr.mode)
+    return [DefaultInfo(executable = output, runfiles = ctx.runfiles(files = [child]))]
+
+manifest_test = rule(
+    test = True,
+    implementation = _manifest_test_impl,
+    attrs = dict(_req.attrs, mode = attr.string()),
+    toolchains = _req.toolchains,
+    fragments = _req.fragments,
+)

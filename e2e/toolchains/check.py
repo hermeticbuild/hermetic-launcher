@@ -70,6 +70,9 @@ if opt.no_compiler:
 
 if sys.platform == "linux" and os.uname().machine == "x86_64":
     if opt.compiler in ("gcc", "clang"):
+        # The local runner sets RUNFILES_DIR even with an empty runfiles tree.
+        bazel("test", "--enable_runfiles=no", "--strategy=TestRunner=local", "--test_output=errors",
+              "//:manifest_auto", "//:manifest_source", "//:manifest_prebuilt")
         diagnostic = bazel("build", "//:auto_output.so", "--repo_env=BAZEL_LINKOPTS=extra.a",
                            success=False)
         assert "unexpected runtime input in freestanding launcher link: extra.a" in diagnostic, diagnostic
@@ -97,7 +100,7 @@ for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many", "many_pa
     assert ("runfiles-stub-large-" in actions) == (name in ("long", "many", "many_paths"))
 
 clean = {k: v for k, v in os.environ.items() if k not in
-         ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES")}
+         ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES", "RUNFILES_MANIFEST_ONLY")}
 with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
     tree = Path(work).resolve()
     manifest = tree / "MANIFEST"

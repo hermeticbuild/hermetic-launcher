@@ -122,14 +122,18 @@ struct Arena {
   template <class T = char> T *get(usize count) {
     if (count > ~usize(0) / sizeof(T))
       fail("allocation overflow");
-    usize n = add(count * sizeof(T), 7) & ~usize(7);
+    return static_cast<T *>(bytes(count * sizeof(T)));
+  }
+  // Share the allocation code across character and pointer buffers.
+  void *bytes(usize size) {
+    usize n = add(size, 7) & ~usize(7);
     if (n > left) {
       left = n > 16384 ? n : 16384;
       next = (byte *)allocate(left);
       if (!next)
         fail("out of memory");
     }
-    T *p = (T *)next;
+    byte *p = next;
     next += n;
     left -= n;
     return p;
