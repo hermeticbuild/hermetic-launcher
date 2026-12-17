@@ -1,4 +1,4 @@
-"""Run from this independent module. No C++ child or launcher dev toolchain."""
+"""Run from this independent module without the launcher's dev toolchain."""
 import argparse
 import json
 import os
@@ -86,6 +86,21 @@ if sys.platform == "linux" and os.uname().machine == "x86_64":
         # The local runner sets RUNFILES_DIR even with an empty runfiles tree.
         bazel("test", "--enable_runfiles=no", "--strategy=TestRunner=local", "--test_output=errors",
               "//:manifest_auto", "//:manifest_source", "//:manifest_prebuilt")
+        # The launcher has no sanitizer runtime or module map.
+        features = ["asan", "tsan", "ubsan", "lsan"]
+        if opt.compiler == "clang":
+            features += ["layering_check", "use_module_maps"]
+        for feature in features:
+            bazel("build", "--features=" + feature, "//:echo_auto", "//:echo_source", "//:adopted")
+            assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
+
+        # Application code must still receive the requested instrumentation.
+        graph_json = bazel("aquery", "--features=asan", "--output=jsonproto",
+                           'mnemonic(".*Compile", deps(//:instrumented_wrapper))')
+        compile_args = {a["mnemonic"]: a["arguments"] for a in json.loads(graph_json)["actions"]}
+        assert "-fsanitize=address" in compile_args["CppCompile"], compile_args
+        assert not any(arg.startswith("-fsanitize=") for arg in compile_args["LauncherCompile"]), compile_args
+
         diagnostic = bazel("build", "//:auto_output.so", "--repo_env=BAZEL_LINKOPTS=extra.a",
                            success=False)
         assert "unexpected runtime input in freestanding launcher link: extra.a" in diagnostic, diagnostic
