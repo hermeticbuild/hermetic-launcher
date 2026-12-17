@@ -1,11 +1,18 @@
 """Public launcher helpers. Legacy declarations only need the prebuilt toolchains."""
 
+load("//launcher/private:toolchains.bzl", "PLATFORMS", "artifact")
 load(":invocation.bzl", "invocation", "template", "to_rlocation_path")
 load(":source.bzl", "compile_source", "compiler_for", "requirements")
 
 _FINALIZER_TOOLCHAIN_TYPE = Label("//launcher:finalizer_toolchain_type")
 _TEMPLATE_TOOLCHAIN_TYPE = Label("//launcher:template_toolchain_type")
 _TEMPLATE_EXEC_TOOLCHAIN_TYPE = Label("//launcher:template_exec_toolchain_type")
+
+_TEMPLATE_OS = {
+    artifact(kind, platform).split("/")[-1]: os
+    for platform, _, os in PLATFORMS
+    for kind in ["runfiles-stub", "runfiles-stub-large"]
+}
 
 def _get_finalizer(ctx):
     toolchain = ctx.toolchains[_FINALIZER_TOOLCHAIN_TYPE]
@@ -67,23 +74,39 @@ def binary_requirements():
     """The standalone rule only creates a target launcher and has a known mode attribute."""
     return requirements([_FINALIZER_TOOLCHAIN_TYPE, _TEMPLATE_TOOLCHAIN_TYPE], {}, public = True)
 
-def _search_path(ctx, command, cfg, group, template_file):
-    if command == None or "/" in command:
-        return False
-    if "\\" not in command and ":" not in command:
-        return True
+def _select_compiler(ctx, mode, cfg, group):
+    if mode == "prebuilt":
+        return None
+    if not hasattr(ctx.attr, "_hl_headers"):
+        if mode == "source":
+            fail("source mode requires launcher.rule_requirements() in the rule declaration")
+        return None
+    compiler = compiler_for(ctx, cfg, group)
+    if compiler.cc != None:
+        return compiler
+    if mode == "source":
+        if hasattr(compiler, "missing_worker"):
+            fail("{} needs an execution group on {} to run the launcher compiler".format(ctx.label, compiler.missing_worker))
+        fail("{} requires a compatible C++ toolchain for the {} launcher platform".format(ctx.label, cfg))
+    return None
 
-    # Both characters are ordinary filename bytes on POSIX. Check the
-    # launcher's platform, which may differ from the parent rule's target.
+def _is_windows(ctx, compiler, cfg, group, template_file, large):
+    if compiler != None:
+        return compiler.os == "windows"
+
+    # A supplied template can target another OS. For renamed files, keep
+    # using the platform selected by the rule, even for names ending in .exe.
+    if template_file != None and template_file.basename in _TEMPLATE_OS:
+        return _TEMPLATE_OS[template_file.basename] == "windows"
     if hasattr(ctx.attr, "_hl_windows"):
         if cfg == "exec":
-            return compiler_for(ctx, cfg, group).os != "windows"
-        return not ctx.target_platform_has_constraint(ctx.attr._hl_windows[platform_common.ConstraintValueInfo])
+            return compiler_for(ctx, cfg, group).os == "windows"
+        return ctx.target_platform_has_constraint(ctx.attr._hl_windows[platform_common.ConstraintValueInfo])
 
-    # Legacy rules lack the constraint attributes. The bundled Windows
-    # templates always have an .exe suffix.
-    stub = _get_template(ctx, cfg = cfg, template_exec_group = group, template_file = template_file)
-    return not stub.basename.endswith(".exe")
+    # Legacy rules do not declare platform constraints. A toolchain that
+    # supports embedded environment values may supply only the large stub.
+    stub = _get_template(ctx, cfg = cfg, template_exec_group = group, template_file = template_file, large = large)
+    return stub.basename.lower().endswith(".exe")
 
 def _compile_stub(
         *,
@@ -100,14 +123,41 @@ def _compile_stub(
         embedded_env = {},
         transformed_env = [],
         templated_env = [],
+        prepend_env = [],
+        append_env = [],
         export_runfiles_env = "auto",
         data = [],
         _targets = [],
         _expand = False):
+    """Create a launcher for the builder or functional API.
+
+    Pass embedded_env keys in prepend_env or append_env to join their resolved
+    values to the inherited values. Join nonempty values with ':' on Unix or
+    ';' on Windows. Unlisted keys replace inherited values. The builder accepts
+    the same options in its compile method.
+
+    ```starlark
+    launcher.compile_stub(
+        ctx = ctx, command = "node", output_file = exe,
+        embedded_args = [], transformed_args = [],
+        embedded_env = {"PATH": "bin", "NODE_PATH": "extra"},
+        prepend_env = ["PATH"], append_env = ["NODE_PATH"],
+    )
+    ```
+    """
     if build_mode not in ["auto", "prebuilt", "source"]:
         fail("build_mode must be auto, prebuilt or source")
     if cfg not in ["target", "exec"]:
         fail("cfg must be target or exec")
+
+    # Backslashes and colons are ordinary filename bytes on POSIX. The
+    # launcher can also use a different platform than the parent rule.
+    compiler = _select_compiler(ctx, build_mode, cfg, template_exec_group)
+    search = command != None and "/" not in command
+    windows_path = search and ("\\" in command or ":" in command)
+    windows = False
+    if windows_path or prepend_env or append_env:
+        windows = _is_windows(ctx, compiler, cfg, template_exec_group, template_file, large = bool(embedded_env))
     spec = invocation(
         ctx,
         args = ([command] if command != None else []) + list(embedded_args),
@@ -116,25 +166,19 @@ def _compile_stub(
         embedded_env = embedded_env,
         transformed_env = transformed_env,
         templated_env = templated_env,
+        prepend_env = prepend_env,
+        append_env = append_env,
+        windows = windows,
         export_runfiles_env = export_runfiles_env,
         direct = command != None,
-        search = _search_path(ctx, command, cfg, template_exec_group, template_file),
+        search = search and not (windows and windows_path),
         data = data,
         targets = _targets or data,
         expand = _expand,
     )
-    if build_mode != "prebuilt":
-        if hasattr(ctx.attr, "_hl_headers"):
-            compiler = compiler_for(ctx, cfg, template_exec_group)
-            if compiler.cc != None:
-                compile_source(ctx, compiler, spec, output_file)
-                return output_file
-            if build_mode == "source":
-                if hasattr(compiler, "missing_worker"):
-                    fail("{} needs an execution group on {} to run the launcher compiler".format(ctx.label, compiler.missing_worker))
-                fail("{} requires a compatible C++ toolchain for the {} launcher platform".format(ctx.label, cfg))
-        elif build_mode == "source":
-            fail("source mode requires launcher.rule_requirements() in the rule declaration")
+    if compiler != None:
+        compile_source(ctx, compiler, spec, output_file)
+        return output_file
 
     stub = _get_template(ctx, cfg = cfg, template_exec_group = template_exec_group, template_file = template_file, large = spec.large)
     config = ctx.actions.declare_file(output_file.basename + ".launcher.config", sibling = output_file)

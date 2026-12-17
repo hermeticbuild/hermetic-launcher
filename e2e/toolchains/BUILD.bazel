@@ -1,6 +1,7 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
+load("@hermetic_launcher//launcher/private:stub_template_toolchain.bzl", "stub_template_toolchain")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load(":fixtures.bzl", "adopted", "arm_group", "default_group", "exec_tool", "finalizer_only", "host_group", "legacy", "literal_adopted", "literal_legacy", "manifest_test", "mixed", "plain_group")
+load(":fixtures.bzl", "adopted", "arm_group", "default_group", "exec_tool", "explicit_template", "finalizer_only", "host_group", "legacy", "legacy_env", "literal_adopted", "literal_legacy", "manifest_test", "mixed", "plain_group")
 
 cc_binary(
     name = "instrumented_child",
@@ -19,11 +20,52 @@ legacy(
     tool = "config.txt",
 )
 
+legacy_env(
+    name = "legacy_env",
+    tags = ["manual"],
+)
+
+stub_template_toolchain(
+    name = "large_only",
+    large_template_exe = "@hermetic_launcher//launcher/private/prebuilt:bin/runfiles-stub-large-x86_64-linux",
+)
+
+toolchain(
+    name = "large_only_toolchain",
+    toolchain = ":large_only",
+    toolchain_type = "@hermetic_launcher//launcher:template_toolchain_type",
+)
+
 finalizer_only(
     name = "host",
     standalone = "@hermetic_launcher//launcher/template:prebuilt_for_host",
     tool = "config.txt",
 )
+
+explicit_template(
+    name = "renamed_template",
+    rename = True,
+    tags = ["manual"],
+    template = "@hermetic_launcher//launcher/private/prebuilt:bin/runfiles-stub-large-x86_64-linux",
+)
+
+# A Linux rule can finalize a Windows launcher or ignore the supplied
+# template and use its Linux compiler. The two systems compare keys differently.
+[
+    explicit_template(
+        name = "win_template_" + mode + ("_both" if both else ""),
+        both = both,
+        mode = mode,
+        tags = ["manual"],
+        template = "@hermetic_launcher//launcher/private/prebuilt:bin/runfiles-stub-large-x86_64-windows.exe",
+    )
+    for mode, both in [
+        ("auto", False),
+        ("prebuilt", False),
+        ("prebuilt", True),
+        ("source", True),
+    ]
+]
 
 # Build only. Use an executable from another repository without an extra dependency.
 launcher_binary(
@@ -68,6 +110,7 @@ mixed(
 [
     launcher_binary(
         name = "rich_" + mode,
+        append_env = ["TEXT"],
         build_mode = mode,
         command = "python",
         data = ["config.txt"],
@@ -82,6 +125,7 @@ mixed(
             "TEXT": "a=$(rlocationpath :config.txt)!",
             "FLAG": "$SHELL",
         },
+        prepend_env = ["CONFIG"],
         templated_args = [3],
         templated_env = ["TEXT"],
         transformed_env = ["CONFIG"],
@@ -90,6 +134,71 @@ mixed(
         "source",
         "prebuilt",
         "auto",
+    ]
+]
+
+[
+    launcher_binary(
+        name = "env_" + mode,
+        append_env = [
+            "HL_TEST_BACK",
+            "HL_TEST_EMPTY_BACK",
+            "HL_TEST_EMPTY_FILE_BACK",
+            "HL_TEST_LONG",
+        ],
+        build_mode = mode,
+        command = "python",
+        embedded_args = [
+            "-c",
+            "import json,os;print(json.dumps({k:v for k,v in os.environ.items() if k.startswith('HL_TEST_')}))",
+        ],
+        embedded_env = {
+            "HL_TEST_FRONT": "x::x;$HOME=é",
+            "HL_TEST_BACK": "a;;a:%PATH%",
+            "HL_TEST_EMPTY_FRONT": "",
+            "HL_TEST_EMPTY_BACK": "",
+            "HL_TEST_EMPTY_FILE_FRONT": "",
+            "HL_TEST_EMPTY_FILE_BACK": "",
+            "HL_TEST_LONG": "abc" * 1000,
+            "HL_TEST_REPLACE": "<literal>",
+        },
+        prepend_env = [
+            "HL_TEST_FRONT",
+            "HL_TEST_EMPTY_FRONT",
+            "HL_TEST_EMPTY_FILE_FRONT",
+        ],
+        transformed_env = [
+            "HL_TEST_EMPTY_FILE_BACK",
+            "HL_TEST_EMPTY_FILE_FRONT",
+        ],
+    )
+    for mode in [
+        "auto",
+        "source",
+        "prebuilt",
+    ]
+]
+
+[
+    launcher_binary(
+        name = operation + "_" + mode,
+        append_env = ["PATH"] if operation == "append" else [],
+        build_mode = mode,
+        command = "test-executable",
+        embedded_env = select({
+            "@platforms//os:windows": {"pAtH": "./embedded"},
+            "//conditions:default": {"PATH": "./embedded"},
+        }),
+        prepend_env = ["PATH"] if operation == "prepend" else [],
+    )
+    for operation in [
+        "prepend",
+        "append",
+    ]
+    for mode in [
+        "auto",
+        "source",
+        "prebuilt",
     ]
 ]
 

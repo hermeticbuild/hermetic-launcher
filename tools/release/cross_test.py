@@ -16,7 +16,7 @@ native = artifacts / "finalize-stub-x86_64-linux"
 def check_launchers(cpu, prefix):
     modes = ["source"] if cpu == "riscv64" else ["source", "prebuilt"]
     targets = ["//tests/runtime:" + case + "_" + mode
-               for mode in modes for case in ("minimal", "direct", "many", "lookup")]
+               for mode in modes for case in ("minimal", "direct", "many", "lookup", "replace", "extend")]
     subprocess.run([os.environ.get("BAZEL", "bazel"), "build", "--config=release",
                     "--platforms=@llvm//platforms:linux_" + cpu, *targets], check=True)
     directory = Path("bazel-bin/tests/runtime").resolve()
@@ -42,6 +42,14 @@ def check_launchers(cpu, prefix):
                                   ({"RUNFILES_MANIFEST_FILE": str(manifest)}, "/resolved")]:
                 actual = subprocess.check_output([*prefix, exe], cwd=work, env=env, timeout=15)
                 assert actual == (expected + "\n").encode(), (cpu, mode, actual)
+        tool.write_text('#!/bin/sh\nprintf "%s\\n" "$PATH" "$HL_LIB"\n')
+        for mode in modes:
+            for case, expected in [("replace", b"bin\nlib\n"), ("extend", b"bin:/bin\n/usr/lib:lib\n")]:
+                exe = directory / (case + "_" + mode)
+                check_linux(exe)
+                actual = subprocess.check_output([*prefix, exe], cwd=work, timeout=15,
+                                                 env={"PATH": "/bin", "HL_LIB": "/usr/lib"})
+                assert actual == expected, (cpu, mode, case, actual)
     print(cpu, "launcher tests passed")
 
 

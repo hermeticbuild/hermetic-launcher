@@ -44,6 +44,12 @@ assert.deepEqual(launch("echo_source", { KEEP: "yes" }), {
     env: ["KEEP=yes"],
 });
 
+for (const [operation, search] of [["prepend", "./embedded:/bin"], ["append", "/bin:./embedded"]]) {
+    const request = launch(operation + "_source", { PATH: "/bin" });
+    assert.equal(request.file, search.split(":")[0] + "/test-executable");
+    assert.deepEqual(request.env, ["PATH=" + search]);
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-"));
 try {
     const preopens = { "/test": dir };

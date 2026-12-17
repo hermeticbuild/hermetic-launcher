@@ -36,6 +36,29 @@ def launch(path, *args, cwd=None, env=None):
     return subprocess.check_output([path, *args], text=True, cwd=cwd, env=env, timeout=20).strip()
 
 
+def check_env(program):
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("HL_TEST_")}
+    for old in (None, "", "with spaces=☃", "z" * 2000):
+        env = clean.copy()
+        if old is not None:
+            env.update({"HL_TEST_" + k: old for k in
+                        ("FRONT", "BACK", "EMPTY_FRONT", "EMPTY_BACK", "EMPTY_FILE_FRONT",
+                         "EMPTY_FILE_BACK", "LONG", "REPLACE")})
+        prefix = old + os.pathsep if old else ""
+        suffix = os.pathsep + old if old else ""
+        actual = json.loads(launch(program, env=env))
+        assert actual == {
+            "HL_TEST_FRONT": "x::x;$HOME=é" + suffix,
+            "HL_TEST_BACK": prefix + "a;;a:%PATH%",
+            "HL_TEST_EMPTY_FRONT": old or "",
+            "HL_TEST_EMPTY_BACK": old or "",
+            "HL_TEST_EMPTY_FILE_FRONT": old or "",
+            "HL_TEST_EMPTY_FILE_BACK": old or "",
+            "HL_TEST_LONG": prefix + "abc" * 1000,
+            "HL_TEST_REPLACE": "<literal>",
+        }, actual
+
+
 def check_exec_fallback():
     # Automatic groups can select a different platform for the template
     # toolchain than for the action that actually runs the launcher.
@@ -62,16 +85,25 @@ def check_exec_fallback():
 
 
 def check_fallback():
-    bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:legacy", "//:adopted",
+    bazel("build", "//:echo_auto", "//:echo_prebuilt", "//:rich_auto", "//:env_auto", "//:legacy", "//:adopted",
           "//:external_entrypoint", "//:plain_auto", "//:plain_prebuilt")
     assert (out / "plain_auto.exe").read_bytes() == (out / "plain_prebuilt.exe").read_bytes()
     assert "LauncherFinalize" in graph("echo_auto")
     assert "LauncherFinalize" in graph("adopted")
     assert "requires a compatible C++ toolchain" in bazel("build", "//:echo_source", success=False)
     assert exe("echo_auto").read_bytes() == exe("echo_prebuilt").read_bytes()
+    check_env(exe("env_auto"))
     if os.name != "nt":
         assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
     if sys.platform == "linux" and os.uname().machine == "x86_64":
+        bazel("build", "--extra_toolchains=//:large_only_toolchain", "//:legacy_env")
+        assert launch(exe("legacy_env"), env={"HL_LIB": "base"}) == "base:lib"
+        bazel("build", "//:win_template_auto", "//:win_template_prebuilt")
+        image = (out / "win_template_auto.exe").read_bytes()
+        assert image.startswith(b"MZ") and b"Path\0<abin\0" in image
+        assert image == (out / "win_template_prebuilt.exe").read_bytes()
+        error = bazel("build", "//:win_template_prebuilt_both", success=False)
+        assert "both prepend_env and append_env" in error, error
         check_exec_fallback()
 
 
@@ -97,6 +129,8 @@ if opt.no_compiler:
     raise SystemExit(0)
 
 if sys.platform == "linux" and os.uname().machine == "x86_64":
+    bazel("build", "//:win_template_source_both", "//:renamed_template")
+    assert (out / "win_template_source_both.exe").read_bytes().startswith(b"\x7fELF")
     if opt.compiler in ("gcc", "clang"):
         # No execution platform matches the client. Public and custom
         # launchers must both use the worker's finalizer and ARM64 stub.
@@ -154,6 +188,11 @@ if sys.platform == "linux" and os.uname().machine == "x86_64":
             assert header.startswith(b"\x7fELF") and header[18:20] == b"\xb7\x00", (target, header)
 
 bazel("build", "//...")
+for case, enabled in (("echo", 0), ("spaces", 0), ("env", 1), ("rich", 1)):
+    source = (out / (case + "_source" + (".exe" if os.name == "nt" else "") + ".launcher.cc")).read_text()
+    assert f"#define HL_ENV_EXTEND {enabled}" in source, case
+    if case == "env":
+        assert "#define HL_RUNFILES 0" in source
 if sys.platform == "linux":
     for mode in ("source", "auto"):
         for suffix in ("a", "o", "so"):
@@ -176,7 +215,7 @@ for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many", "many_pa
     assert ("runfiles-stub-large-" in actions) == (name in ("long", "many", "many_paths"))
 
 clean = {k: v for k, v in os.environ.items() if k not in
-         ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES", "RUNFILES_MANIFEST_ONLY")}
+         ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES", "RUNFILES_MANIFEST_ONLY", "CONFIG", "TEXT")}
 with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
     tree = Path(work).resolve()
     manifest = tree / "MANIFEST"
@@ -193,6 +232,7 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
     aliases.write_text("_main other\nother/config.txt ../_main/real-config.txt\n"
                        f"other/real-config.txt {path.as_posix()}\n", encoding="utf-8")
     for mode in ["source", "prebuilt", "auto"]:
+        check_env(exe("env_" + mode))
         _, config, _, _, _ = json.loads(launch(exe("rich_" + mode), env={
             **clean, "RUNFILES_MANIFEST_FILE": str(aliases)}))
         assert config == str(path), config
@@ -212,14 +252,16 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
             assert files == [str(path), str(spaced), str(spaced), "_main/config.txt", logical,
                              "tail=" + str(spaced), "end"], files
             extra = ["", 'a"b', "x y\\", "☃"] * 64
-            args, config, text, raw, directory = json.loads(launch(exe("rich_" + mode), *extra, env=env))
+            inherited = {**env, "CONFIG": "old", "TEXT": "old", "PAIR": "old", "FLAG": "old"}
+            args, config, text, raw, directory = json.loads(launch(exe("rich_" + mode), *extra, env=inherited))
             assert args == [f"--files={path},{path}", "é" * 129] + ["entry"] * 32 + [str(path)] + extra
-            assert (config, text, raw) == (str(path), f"a={path}!", "$SHELL")
+            assert (config, text, raw) == (f"{path}{os.pathsep}old", f"old{os.pathsep}a={path}!", "$SHELL")
             assert directory == (str(tree) if key == "RUNFILES_DIR" else None)
             for group in ("mixed", "exec"):
-                outputs = [launch(out / f"{group}_{style}_{mode}.exe", env=env)
-                           for style in ("builder", "functional")]
-                assert outputs[0] == outputs[1] and str(path) in outputs[0]
+                for style in ("builder", "functional"):
+                    actual = json.loads(launch(out / f"{group}_{style}_{mode}.exe", env=inherited))
+                    pair = f"--pair={path},{path}"
+                    assert actual == [f"old{os.pathsep}{path}", f"{pair}{os.pathsep}old", [str(path), pair]], actual
         if os.name != "nt":
             assert launch(exe("echo_" + mode), "ok", env=clean) == "hello héllo ok"
     for mode in ("source", "prebuilt"):
@@ -230,16 +272,16 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
         if shutil.which("node"):
             assert launch(exe("node_" + mode), env=clean) == "--no-deprecation true"
     if os.name == "nt":
-        for name in ("literal_legacy", "literal_adopted"):
-            assert launch(exe(name), env=clean) == "legacy"
-        folder = tree / "embedded"
-        folder.mkdir()
-        shutil.copyfile(exe("literal_adopted"), folder / "test-executable.exe")
-        for location in (tree / "first", folder):
+        first, last = "literal_adopted", "literal_legacy"
+        for directory, name in (("embedded", first), ("inherited", last)):
+            assert launch(exe(name), env=clean) == name
+            (tree / directory).mkdir()
+            shutil.copyfile(exe(name), tree / directory / "test-executable.exe")
+        for location in (tree / "first", tree / "embedded"):
             shadow = location / "test-executable"
             shadow.mkdir(parents=True)
             for mode in ("source", "prebuilt"):
-                assert launch(exe("search_" + mode), cwd=tree, env=clean) == "legacy"
+                assert launch(exe("search_" + mode), cwd=tree, env=clean) == "literal_adopted"
             shadow.rmdir()
     else:
         # Some coreutils builds reject /bin/echo under a different name.
@@ -255,7 +297,8 @@ printf '<%s>' "$INHERITED" "$@"
             for tail in ([], ["", "end"]):
                 actual = launch(exe("direct_" + name), *tail, cwd=tree, env={"INHERITED": "yes"})
                 assert actual == "".join("<" + s + ">" for s in ["yes", *embedded, *tail]), actual
-        for d, message in [("embedded", "right"), ("inherited", "wrong")]:
+        first, last = "right", "wrong"
+        for d, message in [("embedded", first), ("inherited", last)]:
             folder = tree / d
             folder.mkdir()
             tool = folder / "test-executable"
@@ -266,13 +309,28 @@ printf '<%s>' "$INHERITED" "$@"
             shutil.copy(tree / "inherited/test-executable", tree / filename)
             for mode in ("source", "prebuilt", "auto"):
                 assert launch(exe(name + "_" + mode), cwd=tree, env=clean) == "right"
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            assert launch(exe("renamed_template.exe"), cwd=tree, env=clean) == "right"
         for mode in ("source", "prebuilt"):
             assert launch(exe("cwd_" + mode), cwd=tree, env=clean) == "relative"
             assert launch(exe("search_" + mode), cwd=tree, env={**clean, "PATH": str(tree / "inherited")}) == "right"
+    inherited = {**clean, "PATH": str(tree / "inherited")}
+    for mode in ("source", "prebuilt", "auto"):
+        assert launch(exe("prepend_" + mode), cwd=tree, env=inherited) == first
+        assert launch(exe("append_" + mode), cwd=tree, env=inherited) == last
+        for path in (None, ""):
+            env = {k: v for k, v in clean.items() if k != "PATH"}
+            if path is not None:
+                env["PATH"] = path
+            assert launch(exe("append_" + mode), cwd=tree, env=env) == first
     if opt.compiler in ("gcc", "clang"):
         # Exercise the hosted backend with real execve on a native runner.
         # Both Bazel Linux variants above must remain freestanding.
         portable = tree / "hosted"
+        subprocess.run([opt.compiler, "-std=c++14", "-Os", "-DHL_POSIX=1",
+                        "-I../../launcher/private/runtime", out / "env_source.launcher.cc",
+                        "-o", portable], check=True)
+        check_env(portable)
         subprocess.run([opt.compiler, "-std=c++14", "-Os", "-DHL_POSIX=1",
                         "-I../../launcher/private/runtime", out / "spaces_source.launcher.cc",
                         "-o", portable], check=True)

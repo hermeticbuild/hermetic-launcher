@@ -90,7 +90,25 @@ def _encode(ctx, value, field, transformed, templated, targets, expand):
         value = _expand_locations(ctx, value, targets)
     return ("r" if transformed else "a") + _check(value, field) + _NUL
 
-def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, export_runfiles_env, direct, search, data, targets, expand):
+def _env_operations(embedded_env, prepend_env, append_env, windows):
+    if not prepend_env and not append_env:
+        return {}
+
+    # Match the ASCII case folding in the Windows runtime. Keep the original
+    # spelling in the payload and in diagnostics.
+    names = {key.upper() if windows else key: True for key in embedded_env}
+    operations = {}
+    for field, keys, tag in [("prepend_env", prepend_env, "<"), ("append_env", append_env, ">")]:
+        for key in keys:
+            name = key.upper() if windows else key
+            if name not in names:
+                fail(field + " contains unknown embedded environment variable " + repr(key))
+            if name in operations and operations[name] != tag:
+                fail(repr(key) + " cannot be in both prepend_env and append_env")
+            operations[name] = tag
+    return operations
+
+def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, prepend_env, append_env, windows, export_runfiles_env, direct, search, data, targets, expand):
     """Return the exact payload and the independently selectable runtime features."""
     if not args or not args[0]:
         fail("an executable is required")
@@ -105,10 +123,8 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
     if direct and 0 in transforms:
         fail("a direct command cannot be transformed")
     has_templates = bool(templates or templated_env)
-    lookup = bool(transforms or transformed_env or has_templates)
-    export = export_runfiles_env == "always" or (export_runfiles_env == "auto" and (not direct or lookup or data))
-    flags = (1 if lookup else 0) + (2 if export else 0) + (4 if search else 0)
-    chunks = [_FLAGS[flags]]
+    lookup = bool(transforms or has_templates)
+    chunks = [""]  # Set the flags after encoding the environment.
     for i, arg in enumerate(args):
         field = "argument " + str(i)
 
@@ -125,12 +141,24 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
     for key in list(transformed_env) + list(templated_env):
         if key not in embedded_env:
             fail("unknown embedded environment variable " + key)
+    operations = _env_operations(embedded_env, prepend_env, append_env, windows)
     for key in sorted(embedded_env):
         if not key or "=" in key:
             fail("invalid embedded environment key " + repr(key))
         chunks.append(_check(key, "environment key") + _NUL)
-        chunks.append(_encode(ctx, embedded_env[key], key, key in transformed_env, key in templated_env, targets, expand and (key in transformed_env or key in templated_env)))
+        op = operations.get(key.upper() if windows else key, "")
+        if op:
+            chunks.append(op)
+
+        # An empty extension has no path to look up. It must also work
+        # without a runfiles tree when this is the only transformed key.
+        transform = key in transformed_env and not (op and embedded_env[key] == "")
+        lookup = lookup or transform
+        chunks.append(_encode(ctx, embedded_env[key], key, transform, key in templated_env, targets, expand and (transform or key in templated_env)))
     chunks.append(_NUL)
+    export = export_runfiles_env == "always" or (export_runfiles_env == "auto" and (not direct or lookup or data))
+    flags = (1 if lookup else 0) + (2 if export else 0) + (4 if search else 0)
+    chunks[0] = _FLAGS[flags]
     return struct(
         payload = "".join(chunks),
         argc = argc,
@@ -146,5 +174,6 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
             "SEARCH": search,
             "TEMPLATES": has_templates,
             "ENV": bool(embedded_env),
+            "ENV_EXTEND": bool(operations),
         },
     )

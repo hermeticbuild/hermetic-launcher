@@ -118,7 +118,7 @@ jobs:
                 readelf -h "bazel-bin/mixed_$output" | grep AArch64
                 readelf -h "bazel-bin/exec_$output" | grep X86-64
               done
-              bazel build --jobs=2 --platforms=//:wasi //:echo_source //:spaces_auto //:adopted
+              bazel build --jobs=2 --platforms=//:wasi //:echo_source //:spaces_auto //:adopted //:prepend_source //:append_source
               node wasi_test.cjs ;;
           esac
 
