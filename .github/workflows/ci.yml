@@ -42,7 +42,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, macos-15-intel, windows-2022]
+        os: [ubuntu-latest]
+        bazel: &bazel_versions ["8.9.0", "9.3.3", "10.0.0rc4"]
+        # The other platforms use the stable version in .bazelversion.
+        include:
+          - os: macos-15
+          - os: macos-15-intel
+          - os: windows-2022
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bazel: ["8.8.2", "9.1.0"]
+        bazel: *bazel_versions
         provider: [gcc, clang, llvm, zig, none]
     env:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
@@ -147,6 +155,12 @@ jobs:
 
   upgrades:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel: *bazel_versions
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
       - uses: actions/checkout@v4
         with:
