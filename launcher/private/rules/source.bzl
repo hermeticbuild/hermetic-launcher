@@ -91,7 +91,11 @@ def _link(ctx, cc, features, inputs, output, extra):
             if not arg.startswith(("-l", "-rtlib=", "--unwindlib=")) and
                arg not in ["-pie", "-no-pie", "-static-pie", "-shared"]
         ]
-        for arg in args:
+        for i, arg in enumerate(args):
+            # An executable can itself be named tool.a, tool.o or tool.so.
+            separate = i > 0 and args[i - 1] in ["-o", "--output"] and arg == output.path
+            if separate or arg in ["-o" + output.path, "--output=" + output.path]:
+                continue
             if arg.endswith((".a", ".so", ".o")) or "-Wl,-l" in arg:
                 fail("unexpected runtime input in freestanding launcher link: " + arg)
     tool = cc_common.get_tool_for_action(feature_configuration = features, action_name = action)
