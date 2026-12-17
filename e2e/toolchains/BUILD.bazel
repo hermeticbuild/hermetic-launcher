@@ -263,3 +263,20 @@ host_group(
     mode = "source",
     tags = ["manual"],
 )
+
+[
+    launcher_binary(
+        name = mode + "_output." + suffix,
+        build_mode = mode,
+        command = "/bin/echo",
+    )
+    for mode in [
+        "source",
+        "auto",
+    ]
+    for suffix in [
+        "a",
+        "o",
+        "so",
+    ]
+]
