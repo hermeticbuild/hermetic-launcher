@@ -1,5 +1,5 @@
 load("@hermetic_launcher//launcher:launcher_binary.bzl", "launcher_binary")
-load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "literal_adopted", "literal_legacy", "mixed")
+load(":fixtures.bzl", "adopted", "finalizer_only", "legacy", "literal_adopted", "literal_legacy", "manifest_test", "mixed")
 
 legacy(
     name = "legacy",
@@ -318,3 +318,16 @@ launcher_binary(
     data = [":pair"],
     embedded_args = ["$(rlocationpaths :pair)"] * 5,
 )
+
+[
+    manifest_test(
+        name = "manifest_" + mode,
+        mode = mode,
+        tags = ["manual"],
+    )
+    for mode in [
+        "auto",
+        "source",
+        "prebuilt",
+    ]
+]

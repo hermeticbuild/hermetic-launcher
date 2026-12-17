@@ -294,8 +294,10 @@ When resolution or export is needed, the launcher checks two sources in order.
 
 Valid environment-provided sources take precedence over adjacent sources. When both
 sources exist at the same precedence, the runfiles directory wins on platforms that
-materialize the runfiles tree (Linux, macOS). With `--enable_runfiles=no`, the
-adjacent manifest takes precedence over Bazel's empty tree. On Windows the tree is not materialized
+materialize the runfiles tree (Linux, macOS). When Bazel sets
+`RUNFILES_MANIFEST_ONLY=1`, a usable `RUNFILES_MANIFEST_FILE` takes precedence
+over `RUNFILES_DIR`. With `--enable_runfiles=no`, the adjacent manifest also
+takes precedence over Bazel's empty tree. On Windows the tree is not materialized
 by default and the directory is sparse, so the manifest wins there. Every argument
 marked `--transform` resolves only through the selected source (manifest lookup or
 directory join; tree-artifact prefixes supported), and only that source is exported to
