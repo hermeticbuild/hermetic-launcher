@@ -4,8 +4,7 @@ static wchar_t *wide(Arena &a, Str s) {
   if (!n)
     fail("invalid UTF-8");
   auto w = a.get<wchar_t>(n);
-  if (!MultiByteToWideChar(65001, 8, s, -1, w, n))
-    fail("UTF-8 conversion failed");
+  MultiByteToWideChar(65001, 8, s, -1, w, n);
   return w;
 }
 static Str utf8(Arena &a, Wide s) {
@@ -29,11 +28,13 @@ static Wide filePath(Arena &a, Str p) {
   Dword used = GetFullPathNameW(path, n, full, nullptr);
   if (!used || used >= n)
     return path;
+  // The drive prefix is the start of the UNC prefix.
+  Wide verbatim = L"\\\\?\\UNC\\";
   if (full[0] == '\\' && full[1] == '\\') {
-    memcpy(full - 6, L"\\\\?\\UNC\\", 8 * sizeof(wchar_t));
+    memcpy(full - 6, verbatim, 8 * sizeof(wchar_t));
     return full - 6;
   }
-  memcpy(full - 4, L"\\\\?\\", 4 * sizeof(wchar_t));
+  memcpy(full - 4, verbatim, 4 * sizeof(wchar_t));
   return full - 4;
 }
 static Handle openFile(Str p, bool out) {
@@ -156,6 +157,10 @@ static Wide application(Arena &a, Str file, bool literal) {
   info.error = GetStdHandle(-12);
   Child child;
   Wide image = application(a, file, literal);
+  // Leave console events to the child. If this process exited first, closing
+  // the job would kill the child during its cleanup. A null handler would not
+  // do. The child would inherit it and ignore Ctrl-C.
+  SetConsoleCtrlHandler([](Dword) { return 1; }, 1);
   if (!CreateProcessW(image, cmd, nullptr, nullptr, 1, 0x404, block.data,
                       nullptr, &info, &child))
     fail("CreateProcessW failed: ", file);
