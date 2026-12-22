@@ -91,6 +91,8 @@ def _explicit_template_impl(ctx):
         embedded_env = {"Path": "bin", "PATH": "other"} if ctx.attr.both else {"Path": "bin"},
         prepend_env = ["PATH"],
         append_env = ["Path"] if ctx.attr.both else [],
+        export_runfiles_env = "always" if ctx.attr.discovery == "own" else "auto",
+        runfiles_discovery = ctx.attr.discovery,
     )
     return [DefaultInfo(files = depset([out]))]
 
@@ -99,6 +101,7 @@ explicit_template = rule(
     attrs = dict(
         _req.attrs,
         both = attr.bool(),
+        discovery = attr.string(default = "spec"),
         mode = attr.string(),
         rename = attr.bool(),
         template = attr.label(allow_single_file = True),

@@ -17,7 +17,7 @@ def check_launchers(cpu, prefix):
     modes = ["source"] if cpu == "riscv64" else ["source", "prebuilt"]
     targets = ["//tests/runtime:" + case + "_" + mode
                for mode in modes for case in ("minimal", "direct", "many", "lookup", "replace", "extend")]
-    # This one has no template.
+    # Only Windows has a template for this one.
     targets.append("//tests/runtime:own_source")
     subprocess.run([os.environ.get("BAZEL", "bazel"), "build", "--config=release",
                     "--platforms=@llvm//platforms:linux_" + cpu, *targets], check=True)
@@ -70,11 +70,14 @@ def check_emulator(cpu, prefix):
     cross = artifacts / ("finalize-stub-" + target)
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
-        for kind in ["runfiles-stub-", "runfiles-stub-large-"]:
-            for destination in [target, "x86_64-linux", "aarch64-macos", "x86_64-windows.exe"]:
+        for kind in ["runfiles-stub-", "runfiles-stub-large-", "runfiles-stub-own-"]:
+            destinations = [target, "x86_64-linux", "aarch64-macos", "x86_64-windows.exe"]
+            if kind == "runfiles-stub-own-":
+                destinations = ["x86_64-windows.exe"]
+            for destination in destinations:
                 template = artifacts / (kind + destination)
                 config = directory / "data"
-                padding = 20000 if "large" in kind else 5
+                padding = 5 if kind == "runfiles-stub-" else 20000
                 config.write_bytes(b"\x03rrepo/echo\0rrepo/other\0a" + b"x" * padding + b"\0\0\0")
                 args = ["--template", template, "--config", config]
                 expected = subprocess.check_output([native, *args])

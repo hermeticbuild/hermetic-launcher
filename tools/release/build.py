@@ -19,7 +19,16 @@ TARGETS = {
     'x86_64-windows': 'x86_64-pc-windows-msvc',
     'aarch64-windows': 'aarch64-pc-windows-msvc',
 }
-VARIANTS = ['runfiles-stub', 'runfiles-stub-large', 'finalize-stub']
+# The finalizers come last because they embed the digests of all templates.
+VARIANTS = ['runfiles-stub', 'runfiles-stub-large', 'runfiles-stub-own', 'finalize-stub']
+
+
+def targets(variant):
+    """Return the targets that ship this variant.
+
+    Only Windows needs a prebuilt launcher that finds its own runfiles. The
+    others compile it from source."""
+    return [t for t in TARGETS if variant != 'runfiles-stub-own' or t.endswith('windows')]
 
 
 def filename(variant, target):
@@ -85,11 +94,13 @@ def main():
                     for line in checksums:
                         print('{' + ','.join(map(str, bytes.fromhex(line[:64]))) + '},', file=h)
                     print('};', file=h)
-            for target in TARGETS:
+            for target in targets(kind):
                 f = dest / filename(kind, target)
                 finalizer = kind == 'finalize-stub'
                 source = ROOT / 'finalize-stub/main.cc' if finalizer else RUNTIME / 'stub.cc'
-                defines = ['-I', d, '-DHL_LARGE=' + str(int(kind.endswith('large')))]
+                own = kind.endswith('own')
+                large = own or kind.endswith('large')
+                defines = ['-I', d, f'-DHL_LARGE={large:d}', f'-DHL_OWN_RUNFILES={own:d}']
                 compile_image(target, source, f, defines, Path(d), not finalizer)
                 checksums.append(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n')
     (dest / 'SHA256SUMS.txt').write_text(''.join(sorted(checksums)))

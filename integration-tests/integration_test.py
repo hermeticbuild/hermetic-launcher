@@ -438,7 +438,7 @@ class ReleaseTests(LauncherTestCase):
         size = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
         self.assertTrue(0 < size < len(system))
         for program in ("cmd", "cmd.exe", Path(system.value) / "cmd.exe"):
-            for kind in ("", "large-"):
+            for kind in ("", "large-", "own-"):
                 self.patch(program, "/d", "/c", "echo", "success&exit", "/b", "23", kind=kind)
                 child = subprocess.run([self.output], cwd=self.root, env=CLEAN, text=True,
                                        capture_output=True, timeout=10)
@@ -538,9 +538,9 @@ class ReleaseTests(LauncherTestCase):
 
     def test_all_images(self):
         stubs = list(FILES.glob("runfiles-stub-*"))
-        self.assertEqual(len(stubs), 16)
+        self.assertEqual(len(stubs), 18)
         for stub in stubs:
-            lengths = [10, 4095, 4096, 4097, 16385, 80000] if "-large-" in stub.name else [10, 256]
+            lengths = [10, 4095, 4096, 4097, 16385, 80000] if "-large-" in stub.name or "-own-" in stub.name else [10, 256]
             for size in lengths:
                 config = self.root / "config"
                 config.write_bytes(b"\0aexample\0a" + b"x" * size + b"\0\0\0")
@@ -846,6 +846,16 @@ class OwnRunfilesTests(LauncherTestCase):
         (self.tree / "MANIFEST").touch()
         (self.tree / "_repo_mapping").touch()
         self.check_tree(self.output, self.tree, envs)
+
+
+@unittest.skipUnless(WIN, "Only Windows has this template")
+class OwnRunfilesTemplateTests(OwnRunfilesTests):
+    """The same tests with the prebuilt template."""
+
+    def own(self, launcher):
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        self.patch("repo/inner" + EXE, "repo/data", kind="own-", transforms=[0, 1], export=True, dest=launcher)
+        return launcher
 
 
 if __name__ == "__main__":

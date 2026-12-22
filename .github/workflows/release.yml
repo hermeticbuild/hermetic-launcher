@@ -42,7 +42,8 @@ jobs:
           Bazel-built release binaries for Linux, macOS, and Windows.
 
           Each platform includes a minimal template, an expandable template
-          and a matching finalizer. Linux supports x86_64, aarch64, s390x
+          and a matching finalizer. Windows also has an expandable template
+          that finds its own runfiles. Linux supports x86_64, aarch64, s390x
           and armv7 hard-float. macOS and Windows support x86_64 and aarch64.
 
           Verify the downloads with

@@ -71,6 +71,10 @@ def check_fallback():
         assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
         error = bazel("build", "//:own_auto", success=False)
         assert "lacks a template for runfiles_discovery" in error, error
+        bazel("build", "--platforms=//:windows_x86_64", "//:own_auto", "//:own_prebuilt")
+        image = (out / "own_auto.exe").read_bytes()
+        assert image.startswith(b"MZ")
+        assert image == (out / "own_prebuilt.exe").read_bytes()
     if sys.platform == "linux" and os.uname().machine == "x86_64":
         bazel("build", "--extra_toolchains=//:large_only_toolchain", "//:legacy_env")
         assert launch(exe("legacy_env"), env={"HL_LIB": "base"}) == "base:lib"
@@ -80,6 +84,12 @@ def check_fallback():
         assert image == (out / "win_template_prebuilt.exe").read_bytes()
         error = bazel("build", "//:win_template_prebuilt_both", success=False)
         assert "both prepend_env and append_env" in error, error
+        bazel("build", "//:win_own_template_own")
+        assert (out / "win_own_template_own.exe").read_bytes().startswith(b"MZ")
+        error = bazel("build", "//:win_own_template_spec", success=False)
+        assert 'needs runfiles_discovery = "own"' in error, error
+        error = bazel("build", "//:win_large_template_own", success=False)
+        assert "needs a bundled runfiles-stub-own template" in error, error
 
 
 out = Path("bazel-bin")
@@ -166,10 +176,14 @@ for name in ["rich_auto", "echo_source", "adopted"]:
         assert not any(x in actions for x in ("-lstdc++ ", "-lc ", "-lpthread ", "-lm "))
     if opt.compiler:
         assert opt.compiler in actions, actions
-for name in ["echo_prebuilt", "legacy", "host", "fits", "long", "many", "many_paths"]:
+# Only Windows has a template for runfiles_discovery = "own".
+own_modes = ["source", "auto"] + (["prebuilt"] if os.name == "nt" else [])
+prebuilts = ["echo_prebuilt", "legacy", "host", "fits", "long", "many", "many_paths"]
+for name in prebuilts + (["own_prebuilt"] if os.name == "nt" else []):
     actions = graph(name)
     assert "LauncherFinalize" in actions and "CppCompile" not in actions, actions
     assert ("runfiles-stub-large-" in actions) == (name in ("long", "many", "many_paths"))
+    assert ("runfiles-stub-own-" in actions) == (name == "own_prebuilt")
 
 clean = {k: v for k, v in os.environ.items() if k not in
          ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "JAVA_RUNFILES", "RUNFILES_MANIFEST_ONLY", "CONFIG", "TEXT")}
@@ -220,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
                 assert actual == [f"old{os.pathsep}{path}", f"{pair}{os.pathsep}old", [str(path), pair]], actual
         if os.name != "nt":
             assert launch(exe("echo_" + mode), "ok", env=clean) == "hello héllo ok"
-    for mode in ("source", "auto"):
+    for mode in own_modes:
         # A copy inside a tree finds that tree, whatever the caller passes.
         own_tree = tree / ("own_" + mode + ".runfiles")
         own = own_tree / "_main/bin" / exe("own_" + mode).name

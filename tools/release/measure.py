@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from build import TARGETS, VARIANTS, filename
+from build import TARGETS, VARIANTS, filename, targets
 from verify import verify
 
 CASES = ('minimal', 'direct', 'many', 'lookup', 'own', 'search', 'replace', 'extend', 'full')
@@ -37,14 +37,16 @@ def measure(target):
     directory = Path('bazel-bin/tests/runtime')
     sizes = {}
     for kind in VARIANTS:
+        if target not in targets(kind):
+            continue
         file = BUNDLE / filename(kind, target)
         sizes[kind] = file.stat().st_size
         if os_name == 'linux':
             check_linux(file)
     for case in CASES:
         for mode in ('source', 'prebuilt'):
-            if (case, mode) == ('own', 'prebuilt'):
-                continue  # It has no template.
+            if (case, mode) == ('own', 'prebuilt') and target not in targets('runfiles-stub-own'):
+                continue
             name = f'{case}_{mode}'
             path = directory / (name + suffix)
             sizes[name] = path.stat().st_size

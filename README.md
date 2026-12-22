@@ -64,11 +64,14 @@ Bazel chooses the minimal template when the executable and embedded arguments
 fit in **10 entries of at most 256 bytes each**, after location expansion.
 `PATH` lookup, embedded environment variables, templates and larger arguments
 automatically select the larger variant. Forwarded runtime arguments never
-affect this decision. Both templates grow to fit the encoded data. The
-minimal template reserves no space for unused arguments. Source builds
-embed only the supplied bytes and compile only the required features. They
-have no placeholders and no finalizer action. Both paths respect the operating
-system, compiler and file format limits without further argument caps.
+affect this decision. Prebuilt launchers with `runfiles_discovery = "own"`
+always use a third template, which exists only for Windows. The templates grow
+to fit the encoded data. The minimal template reserves no space for unused
+arguments.
+Source builds embed only the supplied bytes and compile only the required
+features. They have no placeholders and no finalizer action. Both paths respect
+the operating system, compiler and file format limits without further argument
+caps.
 
 ### Linux hosts without GCC
 
@@ -163,7 +166,8 @@ Embedded data is visible in the executable and build outputs. Keep secrets out.
 programs may start from their own runfiles, such as the interpreter of a
 virtual environment. The inherited variables then usually describe the caller,
 so the launcher finds its runfiles from its own path. `own` requires runfiles
-lookup or export, and a C++ toolchain.
+lookup or export. For Windows targets a third template provides it as a
+prebuilt. Other targets need a C++ toolchain.
 See [Runfiles discovery](#runfiles-discovery) for the order.
 
 ### Extend inherited environment variables
@@ -271,11 +275,12 @@ Existing declarations using `launcher.finalizer_toolchain_type` and
 `launcher.template_toolchain_type`
 keep using prebuilts. Existing consumer calls, mutable lists, output files
 and explicitly supplied `template_file` values still work. A supplied file
-must be from the same release and support the requested features. If you
-pass a `template_file` for a different OS, keep its bundled filename so
-analysis can identify the platform. For renamed files, rules using
-`launcher.rule_requirements()` use the selected launcher platform. Legacy
-rules infer Windows from the `.exe` suffix.
+must be from the same release and support the requested features. The
+`runfiles-stub-own` templates work only with `runfiles_discovery = "own"`, which
+accepts no other file. If you pass a `template_file` for a different OS, keep
+its bundled filename so analysis can identify the platform. For renamed files,
+rules using `launcher.rule_requirements()` use the selected launcher platform.
+Legacy rules infer Windows from the `.exe` suffix.
 
 To opt in, merge the requirements into the rule declaration. Existing calls
 then default to `auto`. Choose `source` or `prebuilt` separately for any output.
@@ -321,7 +326,9 @@ See [working custom rules](e2e/toolchains/fixtures.bzl).
 ## Standalone use
 
 Each release includes `runfiles-stub-<arch>-<os>`, the expandable
-`runfiles-stub-large-<arch>-<os>` and `finalize-stub-<arch>-<os>`.
+`runfiles-stub-large-<arch>-<os>` and `finalize-stub-<arch>-<os>`. For Windows
+it also includes the expandable `runfiles-stub-own-<arch>-windows` for
+`runfiles_discovery = "own"`.
 Windows files have an `.exe` suffix. Use the finalizer for your build host
 with a template for the destination. The finalizer verifies template hashes
 before writing. Older templates and already finalized files are rejected.
@@ -469,7 +476,7 @@ It captures the request without starting a child.
 
 Use Bazelisk with the repository’s pinned Bazel version. The root registers
 `@llvm` only for development. Consumers provide their own optional C++
-toolchain. The module includes the matching 24 binaries and their checksums,
+toolchain. The module includes the matching 26 binaries and their checksums,
 so prebuilt mode needs no compiler or separate download.
 
 ```bash
@@ -495,8 +502,8 @@ decoder. With zero or one embedded argument they reuse the startup argument
 vector. Longer prefixes allocate one array of pointers. All three cases
 preserve the caller's environment and forward runtime arguments.
 
-Only the large prebuilt and source builds that extend a variable include
-the join logic. Only launchers with `runfiles_discovery = "own"`
+Only the expandable prebuilts and source builds that extend a variable
+include the join logic. Only launchers with `runfiles_discovery = "own"`
 include its search. The `replace` and `extend` size fixtures use the same command
 and embedded values. Each extended value adds one byte to the payload.
 

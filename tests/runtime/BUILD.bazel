@@ -34,6 +34,8 @@ load("//launcher:launcher_binary.bzl", "launcher_binary")
         data = ["config.txt"],
         embedded_args = ["$(rlocationpath :config.txt)"],
         runfiles_discovery = discovery,
+        # The other platforms have no template for "own".
+        target_compatible_with = ["@platforms//os:windows"] if discovery == "own" and mode == "prebuilt" else [],
     )
     for name, discovery in [
         ("lookup", "spec"),
@@ -43,7 +45,6 @@ load("//launcher:launcher_binary.bzl", "launcher_binary")
         "source",
         "prebuilt",
     ]
-    if (name, mode) != ("own", "prebuilt")  # It has no template.
 ]
 
 [

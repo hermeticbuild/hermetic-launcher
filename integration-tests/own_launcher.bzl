@@ -7,6 +7,7 @@ def _own_launcher_impl(ctx):
     suffix = ".exe" if windows else ""
     output = ctx.actions.declare_file(ctx.label.name + suffix)
 
+    # Keep these arguments and options like OwnRunfilesTemplateTests.own().
     launcher.compile_stub(
         ctx = ctx,
         embedded_args = ["repo/inner" + suffix, "repo/data"],

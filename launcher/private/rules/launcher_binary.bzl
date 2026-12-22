@@ -76,7 +76,7 @@ launcher_binary = rule(
         "prepend_env": attr.string_list(doc = "Keys in embedded_env to put before the inherited value after resolving runfiles. Join nonempty values with the platform PATH separator."),
         "append_env": attr.string_list(doc = "Keys in embedded_env to put after the inherited value. Uses the same separator as prepend_env. A key may occur in only one list."),
         "export_runfiles_env": attr.string(doc = "Auto exports for labels, data and runfiles lookups.", default = "auto", values = ["auto", "always", "never"]),
-        "runfiles_discovery": attr.string(doc = "spec checks the inherited RUNFILES_* variables first. own finds the runfiles from the launcher's own path and uses inherited runfiles only if their manifest lists the launcher. own needs a C++ toolchain.", default = "spec", values = ["spec", "own"]),
+        "runfiles_discovery": attr.string(doc = "spec checks the inherited RUNFILES_* variables first. own finds the runfiles from the launcher's own path and uses inherited runfiles only if their manifest lists the launcher. Only Windows has a prebuilt launcher for own.", default = "spec", values = ["spec", "own"]),
         "data": attr.label_list(doc = "Runtime dependencies and their runfiles.", allow_files = True),
     }),
     executable = True,

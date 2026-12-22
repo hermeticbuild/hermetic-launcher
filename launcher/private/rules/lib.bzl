@@ -10,7 +10,7 @@ _TEMPLATE_TOOLCHAIN_TYPE = Label("//launcher:template_toolchain_type")
 _TEMPLATE_OS = {
     artifact(kind, platform).split("/")[-1]: os
     for platform, _, os in PLATFORMS
-    for kind in ["runfiles-stub", "runfiles-stub-large"]
+    for kind in ["runfiles-stub", "runfiles-stub-large", "runfiles-stub-own"]
 }
 
 def _get_finalizer(ctx):
@@ -21,17 +21,22 @@ def _get_finalizer(ctx):
 
 def _get_template(ctx, *, template_file = None, large = False, own = False):
     if template_file != None:
-        if own:
-            # Nothing in a supplied file tells which discovery it implements.
-            fail('runfiles_discovery = "own" cannot use template_file')
+        # Only the bundled name tells which discovery a supplied file implements.
+        is_own = template_file.basename.startswith("runfiles-stub-own-")
+        if own and not is_own:
+            fail('runfiles_discovery = "own" needs a bundled runfiles-stub-own template, not ' + template_file.basename)
+        if is_own and not own:
+            fail(template_file.basename + ' needs runfiles_discovery = "own"')
         return template_file
     toolchain = ctx.toolchains[_TEMPLATE_TOOLCHAIN_TYPE]
     if not toolchain:
         fail("no compatible launcher template for " + str(ctx.label))
     info = toolchain.templatetoolchaininfo
     if own:
-        fail('the selected launcher toolchain lacks a template for runfiles_discovery = "own". ' +
-             "Build from source with a C++ toolchain")
+        if not getattr(info, "own_template_exe", None):
+            fail('the selected launcher toolchain lacks a template for runfiles_discovery = "own". ' +
+                 "The bundled toolchains have one only for Windows. For other targets, build from source with a C++ toolchain")
+        return info.own_template_exe
     if large:
         if not getattr(info, "large_template_exe", None):
             fail("the selected launcher toolchain lacks a large template")
@@ -132,8 +137,9 @@ def _compile_stub(
     runfiles_discovery selects how the launcher finds its runfiles. "spec"
     checks the inherited RUNFILES_* variables first. "own" finds the runfiles
     from the launcher's own path, for a launcher that any program may start. It
-    requires runfiles lookup or export, and a source build. See "Runfiles
-    discovery" in the README.
+    requires runfiles lookup or export, and a source build or the toolchain's
+    own_template_exe, which the bundled toolchains have only for Windows. See
+    "Runfiles discovery" in the README.
     """
     if cfg != "target":
         fail('launchers only support cfg = "target"')
