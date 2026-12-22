@@ -456,6 +456,49 @@ class ReleaseTests(unittest.TestCase):
             finally:
                 kernel.CloseHandle(handle)
 
+    @unittest.skipUnless(WIN, "Windows console events")
+    def test_child_finishes_after_console_events(self):
+        child = self.root / "child.py"
+        child.write_text("""
+import ctypes, sys
+@ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_ulong)
+def handler(event):
+    print("event", event, flush=True)
+    return 1
+ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, 1)
+print("ready", flush=True)
+sys.stdin.read()
+print("finished", flush=True)
+sys.exit(23)
+""")
+        # The events reach every process of a console, so use a separate one.
+        console = """
+import ctypes, os, signal, subprocess, sys
+# Children inherit whether Ctrl-C is ignored. Bazel can start tests that way.
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, 0)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+launcher = subprocess.Popen(sys.argv[1], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+print(launcher.stdout.readline(), end="")
+for event in signal.CTRL_C_EVENT, signal.CTRL_BREAK_EVENT:
+    os.kill(0, event)
+    print(launcher.stdout.readline(), end="")
+# The child waits for the end of its input. A launcher that doesn't ignore the
+# events exits before that and takes the child with it.
+try:
+    launcher.wait(1)
+except subprocess.TimeoutExpired:
+    pass
+print(launcher.communicate()[0], end="")
+print(launcher.returncode)
+"""
+        for large in [False, True]:
+            self.patch(PYTHON, child, large=large)
+            result = subprocess.run([PYTHON, "-c", console, self.output], creationflags=subprocess.CREATE_NO_WINDOW,
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual((result.stdout.splitlines(), result.stderr),
+                             (["ready", "event 0", "event 1", "finished", "23"], ""))
+
     def test_exit_and_streams(self):
         self.patch(PYTHON, "-c", "import sys;print(input());print('bad',file=sys.stderr);sys.exit(23)")
         child = subprocess.run([self.output], text=True, input="hello\n", capture_output=True)

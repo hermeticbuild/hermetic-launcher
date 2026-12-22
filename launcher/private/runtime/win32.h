@@ -47,6 +47,7 @@ API Dword GetFullPathNameW(Wide, Dword, wchar_t *, wchar_t **);
 API Dword GetFinalPathNameByHandleW(Handle, wchar_t *, Dword, Dword);
 API int CreateProcessW(Wide, wchar_t *, void *, void *, int, Dword, void *,
                        Wide, Startup *, Child *);
+API int SetConsoleCtrlHandler(int (*)(Dword), int);
 API Handle CreateJobObjectW(void *, Wide);
 API int SetInformationJobObject(Handle, int, void *, Dword);
 API int AssignProcessToJobObject(Handle, Handle);
