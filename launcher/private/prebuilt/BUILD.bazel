@@ -8,6 +8,7 @@ launcher_stub_toolchains(
     name = "prebuilt",
     finalizers = {p: artifact("finalize-stub", p) for p, _, _ in PLATFORMS},
     large_templates = {p: artifact("runfiles-stub-large", p) for p, _, _ in PLATFORMS},
+    own_templates = {p: artifact("runfiles-stub-own", p) for p, _, os in PLATFORMS if os == "windows"},
     templates = {p: artifact("runfiles-stub", p) for p, _, _ in PLATFORMS},
 )
 

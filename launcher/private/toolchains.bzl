@@ -19,8 +19,8 @@ def artifact(kind, platform):
     suffix = ".exe" if platform.endswith("_windows") else ""
     return "//launcher/private/prebuilt:bin/{}-{}{}".format(kind, platform.replace("_linux", "-linux").replace("_macos", "-macos").replace("_windows", "-windows"), suffix)
 
-def launcher_stub_toolchains(name, *, templates, large_templates, finalizers):
-    """Register both template sizes together, including the armv7l host alias."""
+def launcher_stub_toolchains(name, *, templates, large_templates, own_templates, finalizers):
+    """Register all templates together, including the armv7l host alias."""
     for (key, cpu, os) in PLATFORMS + [("armv7_linux", "aarch32", "linux")]:
         platform = "aarch32_linux" if cpu == "aarch32" else key
         constraints = [
@@ -32,6 +32,7 @@ def launcher_stub_toolchains(name, *, templates, large_templates, finalizers):
             name = "template_%s_%s" % (platform, name),
             template_exe = templates[key],
             large_template_exe = large_templates[key],
+            own_template_exe = own_templates.get(key),
         )
         native.toolchain(
             name = "template_%s_%s_toolchain" % (platform, name),

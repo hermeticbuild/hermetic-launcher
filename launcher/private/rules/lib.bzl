@@ -10,7 +10,7 @@ _TEMPLATE_TOOLCHAIN_TYPE = Label("//launcher:template_toolchain_type")
 _TEMPLATE_OS = {
     artifact(kind, platform).split("/")[-1]: os
     for platform, _, os in PLATFORMS
-    for kind in ["runfiles-stub", "runfiles-stub-large"]
+    for kind in ["runfiles-stub", "runfiles-stub-large", "runfiles-stub-own"]
 }
 
 def _get_finalizer(ctx):
@@ -19,13 +19,24 @@ def _get_finalizer(ctx):
         fail("no launcher finalizer available for the execution platform")
     return toolchain.finalizer_info.finalizer
 
-def _get_template(ctx, *, template_file = None, large = False):
+def _get_template(ctx, *, template_file = None, large = False, own = False):
     if template_file != None:
+        # Only the bundled name tells which discovery a supplied file implements.
+        is_own = template_file.basename.startswith("runfiles-stub-own-")
+        if own and not is_own:
+            fail('runfiles_discovery = "own" needs a bundled runfiles-stub-own template, not ' + template_file.basename)
+        if is_own and not own:
+            fail(template_file.basename + ' needs runfiles_discovery = "own"')
         return template_file
     toolchain = ctx.toolchains[_TEMPLATE_TOOLCHAIN_TYPE]
     if not toolchain:
         fail("no compatible launcher template for " + str(ctx.label))
     info = toolchain.templatetoolchaininfo
+    if own:
+        if not getattr(info, "own_template_exe", None):
+            fail('the selected launcher toolchain lacks a template for runfiles_discovery = "own". ' +
+                 "The bundled toolchains have one only for Windows. For other targets, build from source with a C++ toolchain")
+        return info.own_template_exe
     if large:
         if not getattr(info, "large_template_exe", None):
             fail("the selected launcher toolchain lacks a large template")
@@ -103,6 +114,7 @@ def _compile_stub(
         prepend_env = [],
         append_env = [],
         export_runfiles_env = "auto",
+        runfiles_discovery = "spec",
         data = [],
         _targets = [],
         _expand = False):
@@ -121,6 +133,13 @@ def _compile_stub(
         prepend_env = ["PATH"], append_env = ["NODE_PATH"],
     )
     ```
+
+    runfiles_discovery selects how the launcher finds its runfiles. "spec"
+    checks the inherited RUNFILES_* variables first. "own" finds the runfiles
+    from the launcher's own path, for a launcher that any program may start. It
+    requires runfiles lookup or export, and a source build or the toolchain's
+    own_template_exe, which the bundled toolchains have only for Windows. See
+    "Runfiles discovery" in the README.
     """
     if cfg != "target":
         fail('launchers only support cfg = "target"')
@@ -146,6 +165,7 @@ def _compile_stub(
         append_env = append_env,
         windows = windows,
         export_runfiles_env = export_runfiles_env,
+        runfiles_discovery = runfiles_discovery,
         direct = command != None,
         search = search and not (windows and windows_path),
         data = data,
@@ -156,7 +176,12 @@ def _compile_stub(
         compile_source(ctx, compiler, spec, output_file)
         return output_file
 
-    stub = _get_template(ctx, template_file = template_file, large = spec.large)
+    stub = _get_template(
+        ctx,
+        template_file = template_file,
+        large = spec.large,
+        own = runfiles_discovery == "own",
+    )
     config = ctx.actions.declare_file(output_file.basename + ".launcher.config", sibling = output_file)
     ctx.actions.write(config, spec.payload)
     args = ctx.actions.args()

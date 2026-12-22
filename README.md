@@ -64,11 +64,14 @@ Bazel chooses the minimal template when the executable and embedded arguments
 fit in **10 entries of at most 256 bytes each**, after location expansion.
 `PATH` lookup, embedded environment variables, templates and larger arguments
 automatically select the larger variant. Forwarded runtime arguments never
-affect this decision. Both templates grow to fit the encoded data. The
-minimal template reserves no space for unused arguments. Source builds
-embed only the supplied bytes and compile only the required features. They
-have no placeholders and no finalizer action. Both paths respect the operating
-system, compiler and file format limits without further argument caps.
+affect this decision. Prebuilt launchers with `runfiles_discovery = "own"`
+always use a third template, which exists only for Windows. The templates grow
+to fit the encoded data. The minimal template reserves no space for unused
+arguments.
+Source builds embed only the supplied bytes and compile only the required
+features. They have no placeholders and no finalizer action. Both paths respect
+the operating system, compiler and file format limits without further argument
+caps.
 
 ### Linux hosts without GCC
 
@@ -158,6 +161,14 @@ requires runfiles. `always` requests export. `never` leaves the inherited
 variables alone while still resolving marked paths. Lookup uses the original
 environment, then the launcher applies export policy and embedded overrides.
 Embedded data is visible in the executable and build outputs. Keep secrets out.
+
+`runfiles_discovery` defaults to `spec`. Use `own` for a launcher that other
+programs may start from their own runfiles, such as the interpreter of a
+virtual environment. The inherited variables then usually describe the caller,
+so the launcher finds its runfiles from its own path. `own` requires runfiles
+lookup or export. For Windows targets a third template provides it as a
+prebuilt. Other targets need a C++ toolchain.
+See [Runfiles discovery](#runfiles-discovery) for the order.
 
 ### Extend inherited environment variables
 
@@ -264,11 +275,12 @@ Existing declarations using `launcher.finalizer_toolchain_type` and
 `launcher.template_toolchain_type`
 keep using prebuilts. Existing consumer calls, mutable lists, output files
 and explicitly supplied `template_file` values still work. A supplied file
-must be from the same release and support the requested features. If you
-pass a `template_file` for a different OS, keep its bundled filename so
-analysis can identify the platform. For renamed files, rules using
-`launcher.rule_requirements()` use the selected launcher platform. Legacy
-rules infer Windows from the `.exe` suffix.
+must be from the same release and support the requested features. The
+`runfiles-stub-own` templates work only with `runfiles_discovery = "own"`, which
+accepts no other file. If you pass a `template_file` for a different OS, keep
+its bundled filename so analysis can identify the platform. For renamed files,
+rules using `launcher.rule_requirements()` use the selected launcher platform.
+Legacy rules infer Windows from the `.exe` suffix.
 
 To opt in, merge the requirements into the rule declaration. Existing calls
 then default to `auto`. Choose `source` or `prebuilt` separately for any output.
@@ -314,7 +326,9 @@ See [working custom rules](e2e/toolchains/fixtures.bzl).
 ## Standalone use
 
 Each release includes `runfiles-stub-<arch>-<os>`, the expandable
-`runfiles-stub-large-<arch>-<os>` and `finalize-stub-<arch>-<os>`.
+`runfiles-stub-large-<arch>-<os>` and `finalize-stub-<arch>-<os>`. For Windows
+it also includes the expandable `runfiles-stub-own-<arch>-windows` for
+`runfiles_discovery = "own"`.
 Windows files have an `.exe` suffix. Use the finalizer for your build host
 with a template for the destination. The finalizer verifies template hashes
 before writing. Older templates and already finalized files are rejected.
@@ -365,6 +379,45 @@ by default and the directory is sparse, so the manifest wins there. Every argume
 marked `--transform` resolves only through the selected source (manifest lookup or
 directory join; tree-artifact prefixes supported), and only that source is exported to
 the child. Absolute paths (leading `/`) pass through unchanged. The launcher appends runtime arguments and starts the target.
+
+With `runfiles_discovery = "own"`, the launcher checks these sources in order.
+
+1. The caller's runfiles, if their manifest lists the launcher's exact path and
+   no `*.runfiles` directory contains the launcher. That manifest is
+   `$RUNFILES_MANIFEST_FILE` or `$RUNFILES_DIR/MANIFEST`. It names the output
+   path of a launcher in the caller's data, where `<executable>.runfiles` can be
+   missing, or left over from an earlier build.
+2. `<executable>.runfiles/` and `<executable>.runfiles_manifest`.
+3. The innermost `*.runfiles` directory that contains the launcher.
+
+In all three, a materialized tree wins over its manifest, also on Windows. If
+there is none of them, the launcher fails. This keeps it from using the
+runfiles of an unrelated caller by accident. It is not a security boundary,
+because the launcher trusts any manifest that lists it.
+
+`<executable>` is the path as started. Bazel links the files in a runfiles tree
+to its outputs, so the launcher does not resolve a link to itself. Start it
+through its path in the tree and not through a link elsewhere.
+
+On Windows a launcher that no `*.runfiles` directory contains also resolves the
+links in the path of its directory. If that leads into a `*.runfiles` directory,
+step 3 uses that one. Otherwise the manifest in step 1 may list either path. So
+a junction to a tree works, and so does `bazel-bin`.
+
+The launcher uses the first source it finds, and does not try the next one if a
+file is missing there. If the caller's manifest lists the launcher but not the
+launcher's own runfiles, the launcher fails, even if `<executable>.runfiles` is
+complete. So a rule that adds a launcher to its runfiles must also add the
+launcher's runfiles.
+
+Without a runfiles tree, only the caller's manifest tells where the runfiles of
+a launcher in its data are. If the caller clears the environment, that launcher
+fails. A launcher inside a directory that the manifest lists as a whole (a tree
+artifact) needs a runfiles tree, because the manifest does not list the launcher
+itself.
+
+If the launcher selects a directory and exports the runfiles variables, it also
+removes `RUNFILES_MANIFEST_ONLY` from the child's environment.
 
 ---
 
@@ -423,7 +476,7 @@ It captures the request without starting a child.
 
 Use Bazelisk with the repository’s pinned Bazel version. The root registers
 `@llvm` only for development. Consumers provide their own optional C++
-toolchain. The module includes the matching 24 binaries and their checksums,
+toolchain. The module includes the matching 26 binaries and their checksums,
 so prebuilt mode needs no compiler or separate download.
 
 ```bash
@@ -449,8 +502,9 @@ decoder. With zero or one embedded argument they reuse the startup argument
 vector. Longer prefixes allocate one array of pointers. All three cases
 preserve the caller's environment and forward runtime arguments.
 
-Only the large prebuilt and source builds that extend a variable include
-the join logic. The `replace` and `extend` size fixtures use the same command
+Only the expandable prebuilts and source builds that extend a variable
+include the join logic. Only launchers with `runfiles_discovery = "own"`
+include its search. The `replace` and `extend` size fixtures use the same command
 and embedded values. Each extended value adds one byte to the payload.
 
 When the selected C++ toolchain exposes `llvm-strip` as its strip tool,

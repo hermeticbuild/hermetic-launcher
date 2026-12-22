@@ -1,9 +1,15 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load(":own_launcher.bzl", "own_launcher")
+
+own_launcher(name = "own_launcher")
 
 py_test(
     name = "integration_test",
     srcs = ["integration_test.py"],
-    data = ["//launcher/private/prebuilt:artifacts"],
+    data = [
+        ":own_launcher",
+        "//launcher/private/prebuilt:artifacts",
+    ],
     legacy_create_init = 0,
     deps = ["@rules_python//python/runfiles"],
 )

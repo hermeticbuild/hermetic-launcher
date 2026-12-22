@@ -17,6 +17,8 @@ def check_launchers(cpu, prefix):
     modes = ["source"] if cpu == "riscv64" else ["source", "prebuilt"]
     targets = ["//tests/runtime:" + case + "_" + mode
                for mode in modes for case in ("minimal", "direct", "many", "lookup", "replace", "extend")]
+    # Only Windows has a template for this one.
+    targets.append("//tests/runtime:own_source")
     subprocess.run([os.environ.get("BAZEL", "bazel"), "build", "--config=release",
                     "--platforms=@llvm//platforms:linux_" + cpu, *targets], check=True)
     directory = Path("bazel-bin/tests/runtime").resolve()
@@ -42,6 +44,16 @@ def check_launchers(cpu, prefix):
                                   ({"RUNFILES_MANIFEST_FILE": str(manifest)}, "/resolved")]:
                 actual = subprocess.check_output([*prefix, exe], cwd=work, env=env, timeout=15)
                 assert actual == (expected + "\n").encode(), (cpu, mode, actual)
+        # In a runfiles tree, the launcher finds the tree from its own path.
+        # qemu-user passes that path to the guest as it was started.
+        tree = Path(work) / "own.runfiles"
+        own = tree / "_main/own"
+        own.parent.mkdir(parents=True)
+        shutil.copy(directory / "own_source", own)
+        check_linux(own)
+        for env in [{}, {"RUNFILES_DIR": work}, {"RUNFILES_MANIFEST_FILE": str(manifest)}]:
+            actual = subprocess.check_output([*prefix, own], cwd=work, env=env, timeout=15)
+            assert actual == f"{tree}/_main/tests/runtime/config.txt\n".encode(), (cpu, actual)
         tool.write_text('#!/bin/sh\nprintf "%s\\n" "$PATH" "$HL_LIB"\n')
         for mode in modes:
             for case, expected in [("replace", b"bin\nlib\n"), ("extend", b"bin:/bin\n/usr/lib:lib\n")]:
@@ -58,11 +70,14 @@ def check_emulator(cpu, prefix):
     cross = artifacts / ("finalize-stub-" + target)
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
-        for kind in ["runfiles-stub-", "runfiles-stub-large-"]:
-            for destination in [target, "x86_64-linux", "aarch64-macos", "x86_64-windows.exe"]:
+        for kind in ["runfiles-stub-", "runfiles-stub-large-", "runfiles-stub-own-"]:
+            destinations = [target, "x86_64-linux", "aarch64-macos", "x86_64-windows.exe"]
+            if kind == "runfiles-stub-own-":
+                destinations = ["x86_64-windows.exe"]
+            for destination in destinations:
                 template = artifacts / (kind + destination)
                 config = directory / "data"
-                padding = 20000 if "large" in kind else 5
+                padding = 5 if kind == "runfiles-stub-" else 20000
                 config.write_bytes(b"\x03rrepo/echo\0rrepo/other\0a" + b"x" * padding + b"\0\0\0")
                 args = ["--template", template, "--config", config]
                 expected = subprocess.check_output([native, *args])

@@ -108,12 +108,14 @@ def _env_operations(embedded_env, prepend_env, append_env, windows):
             operations[name] = tag
     return operations
 
-def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, prepend_env, append_env, windows, export_runfiles_env, direct, search, data, targets, expand):
+def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, transformed_env, templated_env, prepend_env, append_env, windows, export_runfiles_env, runfiles_discovery, direct, search, data, targets, expand):
     """Return the exact payload and the independently selectable runtime features."""
     if not args or not args[0]:
         fail("an executable is required")
     if export_runfiles_env not in ["auto", "always", "never"]:
         fail("expected auto, always or never for export_runfiles_env")
+    if runfiles_discovery not in ["spec", "own"]:
+        fail("expected spec or own for runfiles_discovery")
     templates = _indices(templated_args, len(args), "templated_args")
     if 0 in templates:
         fail("the executable cannot be templated")
@@ -157,6 +159,9 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
         chunks.append(_encode(ctx, embedded_env[key], key, transform, key in templated_env, targets, expand and (transform or key in templated_env)))
     chunks.append(_NUL)
     export = export_runfiles_env == "always" or (export_runfiles_env == "auto" and (not direct or lookup or data))
+    own = runfiles_discovery == "own"
+    if own and not (lookup or export):
+        fail('runfiles_discovery = "own" requires a launcher that looks up or exports runfiles')
     flags = (1 if lookup else 0) + (2 if export else 0) + (4 if search else 0)
     chunks[0] = _FLAGS[flags]
     return struct(
@@ -171,6 +176,7 @@ def invocation(ctx, *, args, transformed_args, templated_args, embedded_env, tra
             "LOOKUP": lookup,
             "IDENTITY": 0 in transforms,
             "EXPORT": bool(export),
+            "OWN_RUNFILES": own,
             "SEARCH": search,
             "TEMPLATES": has_templates,
             "ENV": bool(embedded_env),

@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
                           'must expand to one file'),
         'plural_template': ('data=[":pair"],embedded_args=["$(rlocationpaths :pair)"],'
                             'templated_args=[1]', 'requires singular'),
+        'own': ('runfiles_discovery="own"', 'requires a launcher that looks up or exports runfiles'),
         'auto': ('', 'intentional compiler failure'),
     }
     (root / 'BUILD.bazel').write_text(

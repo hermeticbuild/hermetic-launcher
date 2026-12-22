@@ -26,6 +26,11 @@ if os.getenv("TEST_SRCDIR"):
         "_main/launcher/private/prebuilt/bin/SHA256SUMS.txt", source_repo="")).parent
 FILES = Path(os.environ.get("HL_ARTIFACTS", FILES)).resolve()
 FINALIZER = FILES / ("finalize-stub-" + TARGET)
+# Built from source, so only Bazel provides it. Without Bazel, set the variable.
+OWN_LAUNCHER = os.environ.get("HL_OWN_LAUNCHER")
+if os.getenv("TEST_SRCDIR"):
+    OWN_LAUNCHER = runfiles.Create().Rlocation(
+        "_main/integration-tests/own_launcher" + EXE, source_repo="")
 PYTHON = str(Path(sys.executable).resolve())
 REPORT = "import json,os,sys;print(json.dumps([sys.argv[1:],os.getcwd(),os.getenv('RUNFILES_DIR'),os.getenv('RUNFILES_MANIFEST_FILE'),os.getenv('JAVA_RUNFILES')]))"
 CLEAN = {k: v for k, v in os.environ.items()
@@ -89,7 +94,7 @@ def check_layout(test, image, config):
     test.assertEqual(struct.unpack_from(order + word, image, pos + 8)[0], 0)
 
 
-class ReleaseTests(unittest.TestCase):
+class LauncherTestCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="launcher test ")
         self.addCleanup(temp.cleanup)
@@ -99,8 +104,9 @@ class ReleaseTests(unittest.TestCase):
         self.tree = Path(str(self.output) + ".runfiles")
         self.manifest = Path(str(self.tree) + "_manifest")
 
-    def patch(self, *args, large=False, transforms=(), export=False, dest=None):
-        stub = FILES / ("runfiles-stub-" + ("large-" if large else "") + TARGET)
+    def patch(self, *args, large=False, kind=None, transforms=(), export=False, dest=None):
+        kind = kind or ("large-" if large else "")
+        stub = FILES / ("runfiles-stub-" + kind + TARGET)
         flags = ["--transform=" + ",".join(map(str, transforms))] if transforms else []
         invoke(FINALIZER, "--template", stub, "-o", dest or self.output, *flags,
                "--export-runfiles-env", str(export).lower(), "--", *args)
@@ -108,6 +114,16 @@ class ReleaseTests(unittest.TestCase):
     def child(self, *args, **env):
         return json.loads(invoke(self.output, *args, cwd=self.root, env={**CLEAN, **env}))
 
+    def symlink_file(self, link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if WIN and error.winerror == 1314:
+                self.skipTest("Windows runner lacks the symlink privilege")
+            raise
+
+
+class ReleaseTests(LauncherTestCase):
     def test_forwarding_and_chaining(self):
         tricky = ["", "word", "two words", "one\ttwo", '"a"', "é☃", "end \\",
                   'backslash\\"quote', "C:\\tmp\\a b\\"]
@@ -276,14 +292,6 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"invalid runfiles symlink", result.stdout)
 
-    def symlink_file(self, link, target):
-        try:
-            link.symlink_to(target)
-        except OSError as error:
-            if WIN and error.winerror == 1314:
-                self.skipTest("Windows runner lacks the symlink privilege")
-            raise
-
     def test_logical_identity(self):
         # Report argv[0] through a native interpreter, bypassing Python's sys.argv rewrite.
         code = "import sys;print(sys.orig_argv[0])"
@@ -430,8 +438,8 @@ class ReleaseTests(unittest.TestCase):
         size = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
         self.assertTrue(0 < size < len(system))
         for program in ("cmd", "cmd.exe", Path(system.value) / "cmd.exe"):
-            for large in (False, True):
-                self.patch(program, "/d", "/c", "echo", "success&exit", "/b", "23", large=large)
+            for kind in ("", "large-", "own-"):
+                self.patch(program, "/d", "/c", "echo", "success&exit", "/b", "23", kind=kind)
                 child = subprocess.run([self.output], cwd=self.root, env=CLEAN, text=True,
                                        capture_output=True, timeout=10)
                 self.assertEqual((child.stdout.strip(), child.returncode), ("success", 23))
@@ -530,9 +538,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_all_images(self):
         stubs = list(FILES.glob("runfiles-stub-*"))
-        self.assertEqual(len(stubs), 16)
+        self.assertEqual(len(stubs), 18)
         for stub in stubs:
-            lengths = [10, 4095, 4096, 4097, 16385, 80000] if "-large-" in stub.name else [10, 256]
+            lengths = [10, 4095, 4096, 4097, 16385, 80000] if "-large-" in stub.name or "-own-" in stub.name else [10, 256]
             for size in lengths:
                 config = self.root / "config"
                 config.write_bytes(b"\0aexample\0a" + b"x" * size + b"\0\0\0")
@@ -545,6 +553,309 @@ class ReleaseTests(unittest.TestCase):
                     if MAC:
                         self.output.write_bytes(image)
                         invoke("codesign", "--verify", "--strict", self.output)
+
+
+class OwnRunfilesTests(LauncherTestCase):
+    """runfiles_discovery = "own", compiled from source."""
+
+    def own(self, launcher):
+        """Put a launcher that uses its own runfiles at this path.
+
+        It runs repo/inner on repo/data and exports the runfiles variables."""
+        if not OWN_LAUNCHER:
+            self.skipTest("HL_OWN_LAUNCHER is not set")
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(OWN_LAUNCHER, launcher)
+        launcher.chmod(0o755)
+        return launcher
+
+    def add_inner(self, tree):
+        """Put the program that the launcher runs into a runfiles tree."""
+        (tree / "repo").mkdir(parents=True, exist_ok=True)
+        code = ("import json,os,sys;print(json.dumps([sys.argv[1]]+[os.getenv(k) for k in "
+                "('RUNFILES_DIR','JAVA_RUNFILES','RUNFILES_MANIFEST_FILE','RUNFILES_MANIFEST_ONLY')]))")
+        self.patch(PYTHON, "-c", code, dest=tree / "repo" / ("inner" + EXE))
+        return tree
+
+    def add_manifest(self, path, tree, *lines):
+        path.write_bytes("".join(f"{line}\n" for line in (
+            f"repo/inner{EXE} {(tree / 'repo').as_posix()}/inner{EXE}",
+            f"repo/data {(tree / 'repo').as_posix()}/data", *lines)).encode())
+        return path
+
+    def foreign(self):
+        """Return environments that describe the runfiles of another program."""
+        other = self.add_inner(self.root / "other")
+        self.add_manifest(other / "MANIFEST", other)
+        manifest = {"RUNFILES_MANIFEST_FILE": str(self.add_manifest(self.root / "other_manifest", other))}
+        directory = {"RUNFILES_DIR": str(other)}
+        return [directory, manifest, {**directory, **manifest, "RUNFILES_MANIFEST_ONLY": "1"}]
+
+    def check_tree(self, command, tree, envs, cwd=None):
+        for env in envs:
+            with self.subTest(command=str(command), cwd=cwd, env=env):
+                result = subprocess.run([str(command)], cwd=cwd or self.root, env={**CLEAN, **env},
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout),
+                                 [str(tree / "repo/data"), str(tree), str(tree), None, None])
+
+    def check_no_runfiles(self, command, envs):
+        for env in envs:
+            with self.subTest(command=str(command), env=env):
+                result = subprocess.run([str(command)], cwd=self.root, env={**CLEAN, **env},
+                                        capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(b"Failed to initialize runfiles. This launcher ignores inherited runfiles", result.stdout)
+
+    def test_own_enclosing_tree(self):
+        envs = [{}, *self.foreign()]
+        # Windows compares ASCII case-insensitively.
+        tree = self.add_inner(self.root / ("app.RunFiles" if WIN else "app.runfiles"))
+        package = tree / "_main/pkg"
+        tool = self.own(package / "bin" / ("tool" + EXE))
+        self.check_tree(tool, tree, envs)
+        # The caller may spell the same path in many ways.
+        self.check_tree(os.path.join(package, "bin", "..", "bin", tool.name), tree, envs)
+        if not WIN:
+            self.check_tree("./tool", tree, envs, cwd=tool.parent)
+            self.check_tree("bin/../bin/tool", tree, envs, cwd=package)
+            self.check_tree("pkg//bin/tool", tree, envs, cwd=package.parent)
+            self.check_tree("../../../app.runfiles/_main/./pkg/bin/tool", tree, envs, cwd=package)
+            self.check_tree("tool", tree, [{**env, "PATH": "."} for env in envs], cwd=tool.parent)
+            # Leaving the tree again doesn't count.
+            outside = self.own(self.root / "outside")
+            self.check_no_runfiles(str(tree) + "/../outside", envs)
+            self.check_no_runfiles(outside, envs)
+
+        # The innermost tree wins, and a similar name is no runfiles tree.
+        nested = self.add_inner(tree / "_main/inner.runfiles")
+        self.check_tree(self.own(nested / "_main/x.runfiles_dir" / ("tool" + EXE)), nested, envs)
+
+        # Inside a tree, not even a manifest that lists the launcher counts.
+        listing = self.add_manifest(self.root / "listing", self.add_inner(self.root / "listed"),
+                                    "_main/tool " + tool.as_posix())
+        self.check_tree(tool, tree, [{"RUNFILES_MANIFEST_FILE": str(listing)}])
+
+        # A tree beside the launcher wins over the one that contains it.
+        self.own(tool)
+        beside = self.add_inner(Path(str(tool) + ".runfiles"))
+        self.check_tree(tool, beside, envs)
+
+    def test_own_through_symlinks(self):
+        envs = [{}, *self.foreign()]
+        tree = self.add_inner(self.root / "app.runfiles")
+        real = self.own(self.root / "bazel-out" / ("tool" + EXE))
+        # Bazel fills the tree with links. Links in it may also name each other.
+        link = tree / "_main/bin" / ("tool" + EXE)
+        link.parent.mkdir(parents=True)
+        self.symlink_file(link, real)
+        self.check_tree(link, tree, envs)
+        alias = link.with_name("tool3" + EXE)
+        self.symlink_file(alias, link.name)
+        self.check_tree(alias, tree, envs)
+        # A path outside of the tree doesn't tell which tree is meant.
+        outside = self.root / ("outside" + EXE)
+        self.symlink_file(outside, link)
+        self.check_no_runfiles(outside, [*envs, {"RUNFILES_DIR": str(tree)}])
+
+    def junction(self, link, target):
+        # Unlike a symlink, a junction needs no privilege.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    @unittest.skipUnless(WIN, "Windows resolves links in the launcher's directory")
+    def test_own_through_directory_links(self):
+        envs = [{}, *self.foreign()]
+        # An IDE can use a link to the tree that has another name.
+        tree = self.add_inner(self.root / "app.runfiles")
+        self.own(tree / "_main/bin/tool.exe")
+        link = self.root / ".app.venv"
+        self.junction(link, tree)
+        listing = self.add_manifest(self.root / "listing", self.add_inner(self.root / "listed"),
+                                    "_main/tool " + (tree / "_main/bin/tool.exe").as_posix())
+        self.check_tree(link / "_main/bin/tool.exe", tree,
+                        [*envs, {"RUNFILES_DIR": str(link)}, {"RUNFILES_MANIFEST_FILE": str(listing)}])
+        # A link in the tree to a directory elsewhere stays in the tree.
+        output = self.root / "bazel-out/dir"
+        self.own(output / "tool.exe")
+        self.junction(tree / "_main/dir", output)
+        self.check_tree(tree / "_main/dir/tool.exe", tree, envs)
+
+        # A manifest names the outputs without the bazel-bin junction.
+        files = self.add_inner(self.root / "files")
+        manifest = self.add_manifest(self.root / "parent_manifest", files,
+                                     "_main/tool " + (output / "tool.exe").as_posix())
+        self.junction(self.root / "bazel-bin", output)
+        self.output = self.root / "bazel-bin/tool.exe"
+        expected = [str(files / "repo/data"), None, None, str(manifest), None]
+        self.assertEqual(self.child(RUNFILES_MANIFEST_FILE=str(manifest)), expected)
+
+        # As with the real path, the caller's manifest wins over runfiles that
+        # an earlier build left beside the launcher.
+        stale = self.add_inner(self.root / "stale")
+        self.add_manifest(output / "tool.exe.runfiles_manifest", stale)
+        for launcher in (output / "tool.exe", self.output):
+            with self.subTest(launcher=str(launcher)):
+                self.output = launcher
+                self.assertEqual(self.child(RUNFILES_MANIFEST_FILE=str(manifest)), expected)
+                for env in envs:
+                    self.assertEqual(self.child(**env)[0], str(stale / "repo/data"))
+
+    @unittest.skipUnless(WIN, "Elsewhere the program replaces the launcher")
+    def test_own_unmaps_unused_manifests(self):
+        # Windows can't truncate a mapped file. The launcher waits for the
+        # program, but a build must be able to replace the caller's manifest.
+        code = "import json,sys;open(sys.argv[2],'w').close();print(json.dumps('replaced'))"
+        self.output = tool = self.own(self.root / "tool.exe")
+        parent = self.root / "parent.runfiles"
+        for tree in (Path(str(tool) + ".runfiles"), parent):
+            (tree / "repo").mkdir(parents=True)
+            self.patch(PYTHON, "-c", code, dest=tree / "repo/inner.exe")
+        # The launcher uses the complete tree that this manifest describes.
+        listing = self.add_manifest(parent / "MANIFEST", parent, "_main/tool " + tool.as_posix())
+        (parent / "_repo_mapping").touch()
+        directory, manifest, _ = self.foreign()
+        for env, path in [(directory, self.root / "other/MANIFEST"),
+                          (manifest, self.root / "other_manifest"),
+                          ({"RUNFILES_DIR": str(parent)}, listing)]:
+            with self.subTest(env=env):
+                self.assertEqual(self.child(path, **env), "replaced")
+                self.assertEqual(path.read_bytes(), b"")
+
+    @unittest.skipUnless(WIN, "Only Windows has verbatim and UNC paths")
+    def test_own_verbatim_and_unc_paths(self):
+        tree = self.add_inner(self.root / "app.runfiles")
+        tool = self.own(tree / "_main/tool.exe")
+        self.check_tree("\\\\?\\" + str(tool), tree, [{}, *self.foreign()])
+        share = "\\\\localhost\\" + str(self.root).replace(":", "$", 1)
+        if not os.path.isdir(share):
+            self.skipTest("cannot open " + share)
+        verbatim = share.replace("\\\\", "\\\\?\\UNC\\", 1)
+        for root in (share, verbatim):
+            self.check_tree(root + "\\app.runfiles\\_main\\tool.exe",
+                            Path(share, "app.runfiles"), [{}, *self.foreign()])
+        files = self.add_inner(self.root / "files")
+        self.own(files / "tool.exe")
+        manifest = self.add_manifest(self.root / "parent_manifest", files,
+                                     "_main/tool " + Path(share, "files/tool.exe").as_posix())
+        for root in (share, verbatim):
+            with self.subTest(root=root):
+                self.output = root + "\\files\\tool.exe"
+                self.assertEqual(self.child(RUNFILES_MANIFEST_FILE=str(manifest)),
+                                 [str(files / "repo/data"), None, None, str(manifest), None])
+
+    def test_own_inherited_directory(self):
+        # A script can start the output of a tool in its data, while only the
+        # script's test has a tree.
+        tree = self.add_inner(self.root / "test.runfiles")
+        tool = self.own(self.root / "bazel-out" / ("tool" + EXE))
+        envs = [{"RUNFILES_DIR": str(tree)},
+                {"RUNFILES_DIR": str(tree), "RUNFILES_MANIFEST_FILE": self.foreign()[1]["RUNFILES_MANIFEST_FILE"]}]
+        # Without a manifest in it, the directory could belong to any program.
+        self.check_no_runfiles(tool, envs)
+        # An empty variable counts as unset, not as the working directory.
+        self.add_manifest(self.root / "MANIFEST", tree, "_main/tool " + tool.as_posix())
+        self.check_no_runfiles(tool, [{"RUNFILES_DIR": ""}])
+        self.add_manifest(tree / "MANIFEST", tree, "_main/other /other")
+        (tree / "_repo_mapping").touch()
+        self.check_no_runfiles(tool, envs)
+        self.add_manifest(tree / "MANIFEST", tree, "_main/tool " + tool.as_posix())
+        self.check_tree(tool, tree, envs)
+        # Runfiles beside the launcher can be older than the caller's.
+        beside = self.add_inner(Path(str(tool) + ".runfiles"))
+        self.check_tree(tool, tree, envs)
+        self.check_tree(tool, beside, [{}, *self.foreign()])
+        # Bazel can leave the tree empty except for the manifest.
+        (tree / "_repo_mapping").unlink()
+        self.output = tool
+        for env in envs:
+            with self.subTest(env=env):
+                self.assertEqual(self.child(**env),
+                                 [str(tree / "repo/data"), None, None, str(tree / "MANIFEST"), None])
+
+    def test_own_needs_a_manifest_or_the_name_of_a_tree(self):
+        # Every tree that Bazel makes ends in .runfiles.
+        tree = self.add_inner(self.root / "tree")
+        tool = self.own(tree / "_main" / ("tool" + EXE))
+        self.check_no_runfiles(tool, [{}, {"RUNFILES_DIR": str(tree)}, *self.foreign()])
+
+    def test_own_inherited_manifest(self):
+        # Without a tree, a parent starts the file that its manifest names.
+        files = self.add_inner(self.root / "bazel out")
+        tool = self.own(files / ("tool" + EXE))
+        path = tool.as_posix()
+        # Bazel escapes spaces only in the logical name.
+        escaped = tool if WIN else self.own(files / "back\\slash\nline")
+        encoded = str(escaped).replace("\\", "\\b").replace("\n", "\\n")
+        manifest = self.root / "parent_manifest"
+        env = {"RUNFILES_MANIFEST_FILE": str(manifest), "RUNFILES_MANIFEST_ONLY": "1"}
+        expected = [str(files / "repo/data"), None, None, str(manifest), "1"]
+        for launcher, lines in [
+            (tool, ["_main/tool " + path]),
+            (tool, ["_main/empty ", "_main/tool " + path + "\r", "_main/z /z"]),
+            (escaped, [" _main/a\\stool " + encoded]),
+        ]:
+            self.add_manifest(manifest, files, *lines)
+            for more in ({}, {"RUNFILES_DIR": str(self.root / "missing")}):
+                with self.subTest(lines=lines, more=more):
+                    self.output = launcher
+                    self.assertEqual(self.child(**env, **more), expected)
+        # Another program's manifest may name similar files.
+        for line in [path + " " + str(self.root / "file"), "_main/tool " + path + "2",
+                     "_main/tool " + path[:-1], "_main/tool", "_main/tool " + files.as_posix()]:
+            with self.subTest(line=line):
+                self.add_manifest(manifest, files, line)
+                self.check_no_runfiles(tool, [env])
+        self.check_no_runfiles(tool, self.foreign())
+
+        # Runfiles beside the launcher can be older than the parent.
+        stale = self.add_inner(self.root / "stale")
+        self.add_manifest(Path(path + ".runfiles_manifest"), stale)
+        beside = self.add_inner(Path(path + ".runfiles"))
+        self.add_manifest(manifest, files, "_main/tool " + path)
+        self.output = tool
+        self.assertEqual(self.child(**env), expected)
+        self.check_tree(tool, beside, self.foreign())
+
+        # Both names of a manifest lead to its tree. The tree wins if it is
+        # complete, and otherwise holds nothing but the manifest.
+        tree = self.add_inner(self.root / "parent.runfiles")
+        for name in ("parent.runfiles/MANIFEST", "parent.runfiles_manifest"):
+            with self.subTest(name=name):
+                manifest = self.add_manifest(self.root / name, files, "_main/tool " + path)
+                env = {"RUNFILES_MANIFEST_FILE": str(manifest)}
+                self.assertEqual(self.child(**env),
+                                 [str(files / "repo/data"), None, None, str(manifest), None])
+                (tree / "_repo_mapping").touch()
+                self.check_tree(tool, tree, [env])
+                (tree / "_repo_mapping").unlink()
+
+    def test_own_adjacent_sources(self):
+        envs = [{}, *self.foreign()]
+        files = self.add_inner(self.root / "files")
+        self.own(self.output)
+        self.add_manifest(self.manifest, files)
+        for env in envs:
+            with self.subTest(env=env):
+                self.assertEqual(self.child(**env),
+                                 [str(files / "repo/data"), None, None, str(self.manifest),
+                                  env.get("RUNFILES_MANIFEST_ONLY")])
+        # A materialized tree wins on every platform.
+        self.add_inner(self.tree)
+        (self.tree / "MANIFEST").touch()
+        (self.tree / "_repo_mapping").touch()
+        self.check_tree(self.output, self.tree, envs)
+
+
+@unittest.skipUnless(WIN, "Only Windows has this template")
+class OwnRunfilesTemplateTests(OwnRunfilesTests):
+    """The same tests with the prebuilt template."""
+
+    def own(self, launcher):
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        self.patch("repo/inner" + EXE, "repo/data", kind="own-", transforms=[0, 1], export=True, dest=launcher)
+        return launcher
 
 
 if __name__ == "__main__":

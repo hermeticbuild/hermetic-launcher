@@ -1,6 +1,6 @@
 #pragma once
 #include "sha256.h"
-#include "templates.h" // Generated from the exact 16 input images, before compiling the host tool.
+#include "templates.h" // Generated from the exact 18 input images, before compiling the host tool.
 
 static void require(bool condition) {
   if (!condition)
@@ -95,7 +95,7 @@ struct Image {
         sig = cmd;
     }
     require(configSeg && link && sig);
-    // Both templates put the immutable payload last in __TEXT. Reuse
+    // All templates put the immutable payload last in __TEXT. Reuse
     // page padding before moving __LINKEDIT, including on 16 KiB systems.
     usize section = configSeg + 72 + 80 * (get(configSeg + 64) - 1);
     require(equal((Str)at(section, 16), "__config") &&
