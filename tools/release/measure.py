@@ -9,7 +9,7 @@ import sys
 from build import TARGETS, VARIANTS, filename
 from verify import verify
 
-CASES = ('minimal', 'direct', 'many', 'lookup', 'search', 'replace', 'extend', 'full')
+CASES = ('minimal', 'direct', 'many', 'lookup', 'own', 'search', 'replace', 'extend', 'full')
 BUDGETS = Path(__file__).with_name('budgets.json')
 BUNDLE = Path('launcher/private/prebuilt/bin')
 BAZEL = os.environ.get('BAZEL', 'bazel')
@@ -43,6 +43,8 @@ def measure(target):
             check_linux(file)
     for case in CASES:
         for mode in ('source', 'prebuilt'):
+            if (case, mode) == ('own', 'prebuilt'):
+                continue  # It has no template.
             name = f'{case}_{mode}'
             path = directory / (name + suffix)
             sizes[name] = path.stat().st_size

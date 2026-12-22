@@ -132,6 +132,25 @@ mixed(
 
 [
     launcher_binary(
+        name = "own_" + mode,
+        build_mode = mode,
+        command = "python",
+        data = ["config.txt"],
+        embedded_args = [
+            "-c",
+            "import json,os,sys;print(json.dumps([sys.argv[1],os.getenv('RUNFILES_DIR'),os.getenv('RUNFILES_MANIFEST_FILE')]))",
+            "$(rlocationpath :config.txt)",
+        ],
+        runfiles_discovery = "own",
+    )
+    for mode in [
+        "source",
+        "auto",
+    ]
+]
+
+[
+    launcher_binary(
         name = "env_" + mode,
         append_env = [
             "HL_TEST_BACK",

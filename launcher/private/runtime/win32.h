@@ -37,6 +37,7 @@ API int SetEndOfFile(Handle);
 API int GetFileSizeEx(Handle, long long *);
 API Handle CreateFileMappingW(Handle, void *, Dword, Dword, Dword, Wide);
 API void *MapViewOfFile(Handle, Dword, Dword, Dword, usize);
+API int UnmapViewOfFile(const void *);
 API int CloseHandle(Handle);
 API int MultiByteToWideChar(uint, Dword, Str, int, wchar_t *, int);
 API int WideCharToMultiByte(uint, Dword, Wide, int, char *, int, Str, int *);

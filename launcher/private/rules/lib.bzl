@@ -19,13 +19,19 @@ def _get_finalizer(ctx):
         fail("no launcher finalizer available for the execution platform")
     return toolchain.finalizer_info.finalizer
 
-def _get_template(ctx, *, template_file = None, large = False):
+def _get_template(ctx, *, template_file = None, large = False, own = False):
     if template_file != None:
+        if own:
+            # Nothing in a supplied file tells which discovery it implements.
+            fail('runfiles_discovery = "own" cannot use template_file')
         return template_file
     toolchain = ctx.toolchains[_TEMPLATE_TOOLCHAIN_TYPE]
     if not toolchain:
         fail("no compatible launcher template for " + str(ctx.label))
     info = toolchain.templatetoolchaininfo
+    if own:
+        fail('the selected launcher toolchain lacks a template for runfiles_discovery = "own". ' +
+             "Build from source with a C++ toolchain")
     if large:
         if not getattr(info, "large_template_exe", None):
             fail("the selected launcher toolchain lacks a large template")
@@ -103,6 +109,7 @@ def _compile_stub(
         prepend_env = [],
         append_env = [],
         export_runfiles_env = "auto",
+        runfiles_discovery = "spec",
         data = [],
         _targets = [],
         _expand = False):
@@ -121,6 +128,12 @@ def _compile_stub(
         prepend_env = ["PATH"], append_env = ["NODE_PATH"],
     )
     ```
+
+    runfiles_discovery selects how the launcher finds its runfiles. "spec"
+    checks the inherited RUNFILES_* variables first. "own" finds the runfiles
+    from the launcher's own path, for a launcher that any program may start. It
+    requires runfiles lookup or export, and a source build. See "Runfiles
+    discovery" in the README.
     """
     if cfg != "target":
         fail('launchers only support cfg = "target"')
@@ -146,6 +159,7 @@ def _compile_stub(
         append_env = append_env,
         windows = windows,
         export_runfiles_env = export_runfiles_env,
+        runfiles_discovery = runfiles_discovery,
         direct = command != None,
         search = search and not (windows and windows_path),
         data = data,
@@ -156,7 +170,12 @@ def _compile_stub(
         compile_source(ctx, compiler, spec, output_file)
         return output_file
 
-    stub = _get_template(ctx, template_file = template_file, large = spec.large)
+    stub = _get_template(
+        ctx,
+        template_file = template_file,
+        large = spec.large,
+        own = runfiles_discovery == "own",
+    )
     config = ctx.actions.declare_file(output_file.basename + ".launcher.config", sibling = output_file)
     ctx.actions.write(config, spec.payload)
     args = ctx.actions.args()

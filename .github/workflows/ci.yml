@@ -79,10 +79,15 @@ jobs:
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=14.16
           if errorlevel 1 exit /b 1
-          cl /nologo /std:c++14 /O1 /GS- /Zl /Gy /I..\..\launcher\private\runtime bazel-bin\rich_source.exe.launcher.cc /link /nodefaultlib /subsystem:console /entry:start_windows kernel32.lib /out:compat.exe
-          if errorlevel 1 exit /b 1
+          rem own_source ignores RUNFILES_DIR and needs runfiles of its own.
+          mkdir compat.exe.runfiles
           set RUNFILES_DIR=%CD%
-          compat.exe
+          for %%s in (rich own) do (
+            cl /nologo /std:c++14 /O1 /GS- /Zl /Gy /I..\..\launcher\private\runtime bazel-bin\%%s_source.exe.launcher.cc /link /nodefaultlib /subsystem:console /entry:start_windows kernel32.lib /out:compat.exe
+            if errorlevel 1 exit /b 1
+            compat.exe
+            if errorlevel 1 exit /b 1
+          )
 
   downstream:
     # The LLVM 19 archive links ld.lld against libxml2.so.2.
@@ -125,11 +130,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bazel build //:echo_source //:rich_source
+      - run: bazel build //:echo_source //:rich_source //:own_source
         working-directory: e2e/toolchains
       - run: |
-          mkdir -p /tmp/compat
-          cp launcher/private/runtime/*.{h,ld} e2e/toolchains/bazel-bin/{echo,rich}_source.launcher.cc /tmp/compat/
+          # own_source ignores RUNFILES_DIR and needs runfiles of its own.
+          mkdir -p /tmp/compat/launcher.runfiles
+          cp launcher/private/runtime/*.{h,ld} e2e/toolchains/bazel-bin/{echo,rich,own}_source.launcher.cc /tmp/compat/
           docker run --rm -v /tmp/compat:/work -w /work debian:buster bash -ec '
             # The image includes a newer libc6 than the main archive. Get matching headers.
             echo "deb http://archive.debian.org/debian buster main" > /etc/apt/sources.list

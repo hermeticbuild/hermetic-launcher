@@ -203,6 +203,12 @@ extern "C" [[noreturn]] void start_linux(usize *stack) {
       e.set("RUNFILES_DIR", rf.dir);
       e.set("JAVA_RUNFILES", rf.dir);
       e.set("RUNFILES_MANIFEST_FILE", rf.manifest);
+#if HL_OWN_RUNFILES
+      // The inherited value describes the caller's runfiles. Some libraries
+      // would now look for a manifest that the child doesn't get.
+      if (rf.dir)
+        e.set("RUNFILES_MANIFEST_ONLY", nullptr);
+#endif
     }
 #endif
 #if HL_ENV

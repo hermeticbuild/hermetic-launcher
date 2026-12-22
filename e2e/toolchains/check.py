@@ -69,6 +69,8 @@ def check_fallback():
     check_env(exe("env_auto"))
     if os.name != "nt":
         assert launch(exe("echo_auto"), "ok") == "hello héllo ok"
+        error = bazel("build", "//:own_auto", success=False)
+        assert "lacks a template for runfiles_discovery" in error, error
     if sys.platform == "linux" and os.uname().machine == "x86_64":
         bazel("build", "--extra_toolchains=//:large_only_toolchain", "//:legacy_env")
         assert launch(exe("legacy_env"), env={"HL_LIB": "base"}) == "base:lib"
@@ -145,6 +147,7 @@ bazel("build", "//...")
 for case, enabled in (("echo", 0), ("spaces", 0), ("env", 1), ("rich", 1)):
     source = (out / (case + "_source" + (".exe" if os.name == "nt" else "") + ".launcher.cc")).read_text()
     assert f"#define HL_ENV_EXTEND {enabled}" in source, case
+    assert "#define HL_OWN_RUNFILES 0" in source, case
     if case == "env":
         assert "#define HL_RUNFILES 0" in source
 if sys.platform == "linux":
@@ -217,6 +220,15 @@ with tempfile.TemporaryDirectory(prefix="launcher test ") as work:
                 assert actual == [f"old{os.pathsep}{path}", f"{pair}{os.pathsep}old", [str(path), pair]], actual
         if os.name != "nt":
             assert launch(exe("echo_" + mode), "ok", env=clean) == "hello héllo ok"
+    for mode in ("source", "auto"):
+        # A copy inside a tree finds that tree, whatever the caller passes.
+        own_tree = tree / ("own_" + mode + ".runfiles")
+        own = own_tree / "_main/bin" / exe("own_" + mode).name
+        own.parent.mkdir(parents=True)
+        shutil.copy(exe("own_" + mode), own)
+        for env in ({}, {"RUNFILES_DIR": str(tree)}, {"RUNFILES_MANIFEST_FILE": str(manifest)}):
+            actual = json.loads(launch(own, env={**clean, **env}))
+            assert actual == [str(own_tree / "_main/config.txt"), str(own_tree), None], actual
     for mode in ("source", "prebuilt"):
         assert launch(exe("data_" + mode), env={**clean, "RUNFILES_DIR": str(tree)}) == str(tree)
         # The command resolves its argument from the adjacent runfiles tree or manifest.

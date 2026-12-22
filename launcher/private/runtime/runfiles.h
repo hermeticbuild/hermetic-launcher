@@ -68,7 +68,7 @@ struct Runfiles {
     Handle h = openFile(m, false);
     if (h < 0)
       return false;
-#if HL_LOOKUP
+#if HL_LOOKUP || HL_OWN_RUNFILES
     // The read-only view stays valid after closing the file.
     contents = mapManifest(h, size);
     bool ok = contents != nullptr;
@@ -95,7 +95,7 @@ struct Runfiles {
 #endif
     if (m && *m && loadManifest(m)) {
       manifest = m;
-#if HL_IDENTITY
+#if HL_IDENTITY || HL_OWN_RUNFILES
       adjacent = local;
       if (local)
         logical = d;
@@ -117,12 +117,170 @@ struct Runfiles {
     }
     return false;
   }
+#if HL_OWN_RUNFILES
+#ifdef _WIN32
+  static bool separator(char c) { return c == '/' || c == '\\'; }
+  // NTFS names are usually case-insensitive. Fold ASCII like compareKey.
+  static bool samePathChar(char c, char d) {
+    auto fold = [](byte x) {
+      return x == '\\' ? '/' : (x >= 'A' && x <= 'Z') ? x + 32 : int(x);
+    };
+    return fold(c) == fold(d);
+  }
+  // Drop the verbatim prefix, which manifests don't use. filePath() adds it
+  // where Windows needs it.
+  static Str plainPath(Arena &a, Str p) {
+    if (prefix(p, "\\\\?\\")) {
+      if (p[4] && p[5] == ':')
+        return p + 4;
+      if (prefix(p + 4, "UNC\\"))
+        return a.cat("\\", p + 7);
+    }
+    return p;
+  }
+  // Resolve the links in the directory of `file`, but not a link at `file`.
+  static Str physicalPath(Arena &a, Str file) {
+    usize n = len(file);
+    while (n && !separator(file[n - 1]))
+      --n;
+    // FILE_FLAG_BACKUP_SEMANTICS allows opening directories.
+    Handle h = CreateFileW(filePath(a, a.copy(file, n)), 0, 7, nullptr, 3,
+                           0x02000000, 0);
+    if (h == -1)
+      return nullptr;
+    // Windows limits a path to 32767 UTF-16 units.
+    auto real = a.get<wchar_t>(32768);
+    Dword used = GetFinalPathNameByHandleW(h, real, 32768, 0);
+    CloseHandle(h);
+    if (!used || used >= 32768)
+      return nullptr;
+    return plainPath(a, joinPath(a, utf8(a, real), file + n));
+  }
+#else
+  static bool separator(char c) { return c == '/'; }
+  static bool samePathChar(char c, char d) { return c == d; }
+#endif
+  // Whether `p` starts with ".runfiles" and a separator.
+  static bool endsTree(Str p) {
+    Str s = ".runfiles";
+    while (*s && samePathChar(*p, *s)) {
+      ++p;
+      ++s;
+    }
+    return !*s && separator(*p);
+  }
+  // The innermost *.runfiles directory that contains `path`.
+  static Str enclosingTree(Arena &a, Str path) {
+    for (usize n = len(path); n > 9; --n)
+      if (endsTree(path + n - 9))
+        return a.copy(path, n);
+    return nullptr;
+  }
+  // Whether Bazel filled the tree `d`. If it makes only a manifest, the tree
+  // holds that MANIFEST but no _repo_mapping.
+  static bool complete(Arena &a, Str d) {
+    return directory(a, d) && (!exists(joinPath(a, d, "MANIFEST")) ||
+                               exists(joinPath(a, d, "_repo_mapping")));
+  }
+  // Whether the loaded manifest maps some runfile to exactly `path`.
+  bool lists(Str path) const {
+    Str limit = contents + size;
+    for (Str p = contents; p < limit;) {
+      Str end = p;
+      while (end < limit && *end != '\n')
+        ++end;
+      Str q = p;
+      p = end + (end < limit);
+      if (q < end && end[-1] == '\r')
+        --end;
+      bool encoded = q < end && *q == ' ';
+      q += encoded;
+      // Neither form of the name contains a raw space.
+      while (q < end && *q != ' ')
+        ++q;
+      q += q < end;
+      Str rest = path;
+      while (q < end && *rest &&
+             samePathChar(encoded ? decode(q, end, false) : *q++, *rest))
+        ++rest;
+      if (q == end && !*rest)
+        return true;
+    }
+    return false;
+  }
+  // Stop using the loaded manifest. On Windows the launcher waits for the
+  // program, and a build can't replace a file that is still mapped.
+  void dropManifest() {
+#ifdef _WIN32
+    UnmapViewOfFile(contents);
+#endif
+    manifest = nullptr;
+  }
+  // Use the manifest `m` only if it lists the launcher at `file` or `real`.
+  bool selectListing(Arena &a, Str m, Str file, Str real) {
+    if (!select(a, nullptr, m, false))
+      return false;
+    if (lists(file) || (real && lists(real)))
+      return true;
+    dropManifest();
+    logical = nullptr;
+    return false;
+  }
+  // Find the runfiles of the launcher that was started as `file`. Bazel links
+  // the files of a tree to its outputs, so a resolved path would not tell which
+  // tree is meant.
+  bool selectOwn(Arena &a, Str *env, Str file) {
+#ifdef _WIN32
+    file = plainPath(a, file);
+#endif
+    Str beside = a.cat(file, ".runfiles");
+#ifndef _WIN32
+    // Windows normalizes the path itself. Elsewhere x.runfiles/../tool must
+    // not match x.runfiles. The path stays as is if it climbs above the root.
+    if (Str normal = relativeKey(a, "", 0, file))
+      file = a.cat("/", normal);
+#endif
+    Str tree = enclosingTree(a, file), real = nullptr;
+    bool outside = !tree;
+#ifdef _WIN32
+    // The path can lead through a link to a tree, or through a junction such
+    // as bazel-bin, which no manifest names. Both paths have the same files
+    // beside the launcher.
+    if (outside && (real = physicalPath(a, file)) &&
+        (tree = enclosingTree(a, real)))
+      real = nullptr;
+#endif
+    // A caller can start a launcher in its data by the output path that its
+    // manifest names. Bazel also puts that manifest into the caller's tree. It
+    // is current, while runfiles beside the launcher can be missing or left
+    // over from an earlier build.
+    Str d = envValue(env, "RUNFILES_DIR");
+    if ((outside &&
+         (selectListing(a, envValue(env, "RUNFILES_MANIFEST_FILE"), file,
+                        real) ||
+          (d && *d &&
+           selectListing(a, joinPath(a, d, "MANIFEST"), file, real)))) ||
+        select(a, beside, a.cat(beside, "_manifest"), true)) {
+      // Programs can depend on files beside theirs, so prefer a complete tree
+      // to its manifest on Windows too.
+      if (complete(a, logical)) {
+        dir = logical;
+        dropManifest();
+      }
+      return true;
+    }
+    dir = tree;
+    return tree != nullptr;
+  }
+#endif
   void discover(Process &p) {
     Arena &a = p.mem;
+#if !HL_OWN_RUNFILES
     if (select(a, envValue(p.env, "RUNFILES_DIR"),
                envValue(p.env, "RUNFILES_MANIFEST_FILE"), false,
                envValue(p.env, "RUNFILES_MANIFEST_ONLY")))
       return;
+#endif
     Str file = p.exe ? p.exe : p.argv[0];
 #ifndef _WIN32
 #ifdef HL_POSIX
@@ -153,9 +311,16 @@ struct Runfiles {
       }
     }
 #endif
+#if HL_OWN_RUNFILES
+    if (!selectOwn(a, p.env, file))
+      fail("Failed to initialize runfiles. This launcher ignores inherited "
+           "runfiles whose manifest does not list it: ",
+           file);
+#else
     Str d = a.cat(file, ".runfiles");
     if (!select(a, d, a.cat(d, "_manifest"), true))
       fail("Failed to initialize runfiles for ", file);
+#endif
   }
   // A leading space marks an escaped Bazel manifest line. Only the
   // logical name escapes spaces. Both fields escape backslashes and LF.
