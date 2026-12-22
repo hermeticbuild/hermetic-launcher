@@ -478,7 +478,7 @@ import ctypes, os, signal, subprocess, sys
 ctypes.windll.kernel32.SetConsoleCtrlHandler(None, 0)
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 signal.signal(signal.SIGBREAK, signal.SIG_IGN)
-launcher = subprocess.Popen(sys.argv[1], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+launcher = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 print(launcher.stdout.readline(), end="")
 for event in signal.CTRL_C_EVENT, signal.CTRL_BREAK_EVENT:
     os.kill(0, event)
